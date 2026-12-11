@@ -29,6 +29,8 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 static SAVED: OnceLock<libc::termios> = OnceLock::new();
 
 type Changed = Rc<dyn Fn(&str, &mut Screen)>;
+type Pressed = Rc<dyn Fn(&mut Screen)>;
+type Fill = Rc<dyn Fn() -> Vec<Row>>;
 
 #[derive(Clone)]
 enum Kind {
@@ -58,6 +60,9 @@ pub struct Row {
 pub struct Page {
     title: String,
     rows: Vec<Row>,
+    fill: Option<Fill>,
+    keys: Vec<(char, String, Pressed)>,
+    every: Option<Duration>,
     cursor: usize,
     top: usize,
     filter: String,
@@ -75,6 +80,7 @@ enum Done {
     Stay,
     Leave,
     Call(Changed, String),
+    Press(Pressed),
     Pick(usize),
     Add,
 }
@@ -418,6 +424,9 @@ impl Page {
         Page {
             title: title.to_string(),
             rows: Vec::new(),
+            fill: None,
+            keys: Vec::new(),
+            every: None,
             cursor: 0,
             top: 0,
             filter: String::new(),
@@ -434,6 +443,33 @@ impl Page {
 
     pub fn heading(self, text: &str) -> Page {
         self.row(Row::build(text, Kind::Heading, String::new()))
+    }
+
+    pub fn fill(mut self, rows: impl Fn() -> Vec<Row> + 'static) -> Page {
+        self.fill = Some(Rc::new(rows));
+        self
+    }
+
+    pub fn key(
+        mut self,
+        letter: char,
+        does: &str,
+        pressed: impl Fn(&mut Screen) + 'static,
+    ) -> Page {
+        self.keys.push((letter, does.to_string(), Rc::new(pressed)));
+        self
+    }
+
+    pub fn every(mut self, every: Duration) -> Page {
+        self.every = Some(every);
+        self
+    }
+
+    fn refill(&mut self) {
+        if let Some(fill) = &self.fill {
+            self.rows = fill();
+        }
+        self.settle();
     }
 
     fn shown(&self) -> Vec<usize> {
@@ -521,12 +557,19 @@ impl Page {
             KeyCode::Right => return self.across(1),
             _ => {}
         }
-        if let Some(letter) = typed(&key) {
-            self.filter.push(letter);
-            self.cursor = 0;
-            self.settle();
+        let Some(letter) = typed(&key) else {
+            return Done::Stay;
+        };
+        let pressed = self.keys.iter().find(|(each, _, _)| *each == letter);
+        match pressed {
+            Some((_, _, pressed)) if self.filter.is_empty() => Done::Press(Rc::clone(pressed)),
+            _ => {
+                self.filter.push(letter);
+                self.cursor = 0;
+                self.settle();
+                Done::Stay
+            }
         }
-        Done::Stay
     }
 
     fn activate(&mut self) -> Done {
@@ -803,6 +846,13 @@ impl Page {
             },
             None => Vec::new(),
         };
+        if self.filter.is_empty() {
+            keys.extend(
+                self.keys
+                    .iter()
+                    .map(|(letter, does, _)| format!("{letter} {does}")),
+            );
+        }
         keys.push(t("Type to search", &[]));
         keys.push(if self.filter.is_empty() {
             pair("Esc", "goes back")
@@ -967,18 +1017,28 @@ impl Screen {
     }
 
     pub fn open(&mut self, mut page: Page) -> io::Result<()> {
-        page.settle();
+        page.refill();
         loop {
             let notice = self.notice.clone();
             self.paint(|area| page.draw(area, &notice))?;
-            let Some(key) = self.key(None)? else {
+            let Some(key) = self.key(page.every)? else {
+                if page.every.is_some() && page.draft.is_none() {
+                    page.refill();
+                }
                 continue;
             };
             self.notice.clear();
             match page.press(key) {
                 Done::Stay => {}
                 Done::Leave => return Ok(()),
-                Done::Call(changed, value) => changed(&value, self),
+                Done::Call(changed, value) => {
+                    changed(&value, self);
+                    page.refill();
+                }
+                Done::Press(pressed) => {
+                    pressed(self);
+                    page.refill();
+                }
                 Done::Pick(at) => {
                     let Kind::Choice(choices) = page.rows[at].kind.clone() else {
                         continue;
@@ -993,6 +1053,7 @@ impl Screen {
                                 row.value = value.clone();
                                 if let Done::Call(changed, value) = row.told(value.clone()) {
                                     changed(&value, self);
+                                    page.refill();
                                 }
                             }
                         }
@@ -1020,6 +1081,7 @@ impl Screen {
                         if let Some((name, _)) = free.iter().find(|(_, each)| *each == label) {
                             if let Done::Call(changed, value) = page.added(at, name) {
                                 changed(&value, self);
+                                page.refill();
                             }
                         }
                     }
