@@ -132,7 +132,7 @@ impl Mark {
 
     pub fn set(&self, status: Status) {
         self.status.set(status);
-        self.word.set_text(&word(status));
+        self.word.set_text(&format!("{:<4}", word(status)));
         self.root
             .update_property(&[gtk::accessible::Property::Label(&told(status))]);
         if status == Status::Running {
