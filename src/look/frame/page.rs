@@ -22,7 +22,7 @@ pub(super) struct Sheet {
     pub(super) title: gtk::Label,
     pub(super) list: gtk::ListBox,
     pub(super) extras: gtk::Box,
-    next: RefCell<String>,
+    next: RefCell<Option<Rc<str>>>,
     later: RefCell<Option<Later>>,
     frame: Weak,
 }
@@ -51,13 +51,19 @@ impl Page {
                 row.activated();
             }
         });
-        list.set_header_func(|row, _| {
-            let heading = row
-                .downcast_ref::<Row>()
-                .map(Row::heading)
-                .unwrap_or_default();
-            if !heading.is_empty() && row.header().is_none() {
-                row.set_header(Some(&caption(&heading, "heading")));
+        list.set_header_func(|row, before| {
+            let heading = |row: &gtk::ListBoxRow| row.downcast_ref::<Row>().and_then(Row::heading);
+            let shown = heading(row).filter(|mine| {
+                before
+                    .and_then(heading)
+                    .is_none_or(|other| !Rc::ptr_eq(mine, &other))
+            });
+            match shown {
+                Some(text) if row.header().is_none() => {
+                    row.set_header(Some(&caption(&text, "heading")));
+                }
+                Some(_) => {}
+                None => row.set_header(gtk::Widget::NONE),
             }
         });
         let name = label.to_lowercase();
@@ -96,7 +102,8 @@ impl Page {
     }
 
     pub fn add(&self, row: &Row) {
-        row.set_heading(self.0.next.take());
+        row.set_header(gtk::Widget::NONE);
+        row.set_heading(self.0.next.borrow().clone());
         self.0.list.append(row);
         self.0.frame.with(|frame| frame.refresh());
     }
@@ -119,7 +126,9 @@ impl Page {
     }
 
     pub fn heading(&self, text: &str) {
-        self.0.next.replace(text.to_string());
+        self.0
+            .next
+            .replace((!text.is_empty()).then(|| Rc::from(text)));
     }
 
     pub fn append(&self, widget: &impl IsA<gtk::Widget>) {
@@ -131,6 +140,7 @@ impl Page {
         while let Some(child) = self.0.extras.first_child() {
             self.0.extras.remove(&child);
         }
+        self.0.next.take();
         self.0.frame.with(|frame| frame.refresh());
     }
 

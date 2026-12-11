@@ -79,7 +79,7 @@ struct State {
     value: RefCell<String>,
     changed: RefCell<Option<Heard>>,
     words: RefCell<String>,
-    heading: RefCell<String>,
+    heading: RefCell<Option<Rc<str>>>,
     quiet: Cell<bool>,
 }
 
@@ -301,11 +301,11 @@ impl Row {
             .all(|word| all.contains(word.as_str()) || page.contains(word.as_str()))
     }
 
-    pub(super) fn heading(&self) -> String {
+    pub(super) fn heading(&self) -> Option<Rc<str>> {
         self.state().heading.borrow().clone()
     }
 
-    pub(super) fn set_heading(&self, text: String) {
-        self.state().heading.replace(text);
+    pub(super) fn set_heading(&self, heading: Option<Rc<str>>) {
+        self.state().heading.replace(heading);
     }
 }
