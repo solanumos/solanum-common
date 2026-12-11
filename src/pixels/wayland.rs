@@ -21,6 +21,10 @@ use smithay_client_toolkit::seat::keyboard::{
 };
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
+use smithay_client_toolkit::session_lock::{
+    SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface,
+    SessionLockSurfaceConfigure,
+};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{
     Anchor, KeyboardInteractivity, Layer as Depth, LayerShell, LayerShellHandler, LayerSurface,
@@ -30,7 +34,7 @@ use smithay_client_toolkit::shm::slot::{Buffer, SlotPool};
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{
     delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
-    delegate_registry, delegate_seat, delegate_shm, registry_handlers,
+    delegate_registry, delegate_seat, delegate_session_lock, delegate_shm, registry_handlers,
 };
 
 use super::Canvas;
@@ -178,6 +182,7 @@ pub enum Input {
 pub struct Act {
     pub redraw: bool,
     pub quit: bool,
+    pub unlock: bool,
     pub tick: Option<Duration>,
 }
 
@@ -185,6 +190,7 @@ impl Act {
     pub const NONE: Act = Act {
         redraw: false,
         quit: false,
+        unlock: false,
         tick: None,
     };
     pub const REDRAW: Act = Act {
@@ -195,6 +201,11 @@ impl Act {
         quit: true,
         ..Act::NONE
     };
+    pub const UNLOCK: Act = Act {
+        unlock: true,
+        ..Act::NONE
+    };
+
     pub fn after(self, wait: Duration) -> Act {
         Act {
             tick: Some(wait),
@@ -241,16 +252,22 @@ pub trait Program: 'static {
     fn message(&mut self, _message: Self::Message) -> Act {
         Act::NONE
     }
+
+    fn locked(&mut self) -> Act {
+        Act::NONE
+    }
 }
 
 enum Kind {
     Layer(LayerSurface),
+    Lock(SessionLockSurface),
 }
 
 impl Kind {
     fn surface(&self) -> &WlSurface {
         match self {
             Kind::Layer(layer) => layer.wl_surface(),
+            Kind::Lock(lock) => lock.wl_surface(),
         }
     }
 }
@@ -279,14 +296,19 @@ struct State<P: Program> {
     compositor: CompositorState,
     shm: Shm,
     pool: SlotPool,
-    layers: LayerShell,
+    layers: Option<LayerShell>,
+    lock: Option<SessionLock>,
     shown: Vec<Shown>,
     screens: Vec<(WlOutput, Screen, Vec<Surface>)>,
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
     modifiers: Modifiers,
     timer: Option<RegistrationToken>,
+    locked: bool,
+    unlocking: bool,
+    unlocked: bool,
     quit: bool,
+    failure: Option<String>,
 }
 
 fn failed(error: impl std::fmt::Display) -> io::Error {
@@ -301,6 +323,14 @@ fn wipe(text: String) {
 }
 
 pub fn layers<P: Program>(name: &str, program: P) -> io::Result<()> {
+    run(program, name, false)
+}
+
+pub fn lock<P: Program>(program: P) -> io::Result<()> {
+    run(program, "lock", true)
+}
+
+fn run<P: Program>(program: P, name: &str, locking: bool) -> io::Result<()> {
     let connection = Connection::connect_to_env().map_err(failed)?;
     let (globals, queue) = registry_queue_init::<State<P>>(&connection).map_err(failed)?;
     let qh = queue.handle();
@@ -312,7 +342,13 @@ pub fn layers<P: Program>(name: &str, program: P) -> io::Result<()> {
     let compositor = CompositorState::bind(&globals, &qh).map_err(failed)?;
     let shm = Shm::bind(&globals, &qh).map_err(failed)?;
     let pool = SlotPool::new(1 << 20, &shm).map_err(failed)?;
-    let layers = LayerShell::bind(&globals, &qh).map_err(failed)?;
+    let (layers, lock) = if locking {
+        let manager = SessionLockState::new(&globals, &qh);
+        (None, Some(manager.lock(&qh).map_err(failed)?))
+    } else {
+        let layers = LayerShell::bind(&globals, &qh).map_err(failed)?;
+        (Some(layers), None)
+    };
     let mut state = State {
         program,
         name: name.to_string(),
@@ -325,13 +361,18 @@ pub fn layers<P: Program>(name: &str, program: P) -> io::Result<()> {
         shm,
         pool,
         layers,
+        lock,
         shown: Vec::new(),
         screens: Vec::new(),
         keyboard: None,
         pointer: None,
         modifiers: Modifiers::default(),
         timer: None,
+        locked: false,
+        unlocking: false,
+        unlocked: false,
         quit: false,
+        failure: None,
     };
     let (sender, messages) = channel::channel();
     handle
@@ -347,7 +388,14 @@ pub fn layers<P: Program>(name: &str, program: P) -> io::Result<()> {
     while !state.quit {
         events.dispatch(None, &mut state).map_err(failed)?;
     }
-    connection.flush().map_err(failed)
+    connection.flush().map_err(failed)?;
+    if state.unlocked {
+        connection.roundtrip().map_err(failed)?;
+    }
+    match state.failure.take() {
+        Some(failure) => Err(io::Error::other(failure)),
+        None => Ok(()),
+    }
 }
 
 impl<P: Program> State<P> {
@@ -360,6 +408,10 @@ impl<P: Program> State<P> {
         }
         if let Some(wait) = act.tick {
             self.schedule(wait);
+        }
+        if act.unlock {
+            self.unlocking = true;
+            self.unlock();
         }
         if act.quit {
             self.quit = true;
@@ -380,6 +432,18 @@ impl<P: Program> State<P> {
                 TimeoutAction::Drop
             })
             .ok();
+    }
+
+    fn unlock(&mut self) {
+        if !self.unlocking || !self.locked {
+            return;
+        }
+        if let Some(lock) = self.lock.take() {
+            lock.unlock();
+            self.unlocked = true;
+        }
+        self.shown.clear();
+        self.quit = true;
     }
 
     fn find(&self, surface: &WlSurface) -> Option<usize> {
@@ -413,7 +477,7 @@ impl<P: Program> State<P> {
             let Some((screen, scale)) = self.screen(&output) else {
                 continue;
             };
-            if screen.area.width > 0 && screen.area.height > 0 {
+            if self.lock.is_some() || (screen.area.width > 0 && screen.area.height > 0) {
                 found.push((output, screen, scale));
             }
         }
@@ -422,9 +486,13 @@ impl<P: Program> State<P> {
         self.screens.retain(|(output, ..)| present(output));
         let screens: Vec<Screen> = found.iter().map(|(_, screen, _)| screen.clone()).collect();
         for (output, screen, scale) in found {
-            let wanted = self.program.surfaces(&screen, &screens);
+            let wanted = match self.lock {
+                Some(_) => Vec::new(),
+                None => self.program.surfaces(&screen, &screens),
+            };
+            let locked = self.lock.is_some();
             let same = self.screens.iter().any(|(known, seen, asked)| {
-                known == &output && seen == &screen && asked == &wanted
+                known == &output && (locked || (seen == &screen && asked == &wanted))
             });
             if same {
                 continue;
@@ -437,7 +505,19 @@ impl<P: Program> State<P> {
     }
 
     fn show(&mut self, output: &WlOutput, screen: &Screen, scale: f64, wanted: &[Surface]) {
-        let layers = &self.layers;
+        if let Some(lock) = &self.lock {
+            let surface = self.compositor.create_surface(&self.qh);
+            let surface = lock.create_lock_surface(surface, output, &self.qh);
+            let place = Place {
+                screen: screen.name.clone(),
+                index: 0,
+            };
+            self.add(Kind::Lock(surface), output, place, (0, 0), scale);
+            return;
+        }
+        let Some(layers) = &self.layers else {
+            return;
+        };
         let mut made = Vec::new();
         for (index, wanted) in wanted.iter().enumerate() {
             let surface = self.compositor.create_surface(&self.qh);
@@ -683,6 +763,39 @@ impl<P: Program> LayerShellHandler for State<P> {
     }
 }
 
+impl<P: Program> SessionLockHandler for State<P> {
+    fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        self.locked = true;
+        let act = self.program.locked();
+        self.act(act);
+        self.unlock();
+    }
+
+    fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        self.failure = Some(String::from(if self.locked {
+            "the compositor ended the lock"
+        } else {
+            "the compositor didn't lock the session"
+        }));
+        self.shown.clear();
+        self.lock = None;
+        self.quit = true;
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: SessionLockSurface,
+        configure: SessionLockSurfaceConfigure,
+        _: u32,
+    ) {
+        if let Some(index) = self.find(surface.wl_surface()) {
+            self.configured(index, configure.new_size);
+        }
+    }
+}
+
 impl<P: Program> SeatHandler for State<P> {
     fn seat_state(&mut self) -> &mut SeatState {
         &mut self.seats
@@ -869,4 +982,5 @@ delegate_seat!(@<P: Program> State<P>);
 delegate_keyboard!(@<P: Program> State<P>);
 delegate_pointer!(@<P: Program> State<P>);
 delegate_layer!(@<P: Program> State<P>);
+delegate_session_lock!(@<P: Program> State<P>);
 delegate_registry!(@<P: Program> State<P>);
