@@ -67,12 +67,13 @@ pub fn link(target: &Path, link: &Path) -> io::Result<()> {
     let (folder, name) = split(link)?;
     let temporary = temporary(&folder, name);
     symlink(target, &temporary)?;
+    let handle = File::open(&folder).ok();
     if let Err(error) = fs::rename(&temporary, link) {
         let _ = fs::remove_file(&temporary);
         return Err(error);
     }
     sweep(&folder, name);
-    sync_folder(&folder)
+    sync_folder(handle)
 }
 
 fn split(path: &Path) -> io::Result<(PathBuf, &OsStr)> {
@@ -127,14 +128,19 @@ fn replace(
         }
         file.sync_all()?;
         drop(file);
-        fs::rename(&temporary, path)
+        let handle = File::open(&folder).ok();
+        fs::rename(&temporary, path)?;
+        Ok(handle)
     })();
-    if let Err(error) = written {
-        let _ = fs::remove_file(&temporary);
-        return Err(error);
-    }
+    let handle = match written {
+        Ok(handle) => handle,
+        Err(error) => {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+    };
     sweep(&folder, name);
-    sync_folder(&folder)
+    sync_folder(handle)
 }
 
 fn random() -> u64 {
@@ -200,8 +206,11 @@ fn sweep(folder: &Path, name: &OsStr) {
     }
 }
 
-fn sync_folder(folder: &Path) -> io::Result<()> {
-    match File::open(folder)?.sync_all() {
+fn sync_folder(folder: Option<File>) -> io::Result<()> {
+    let Some(folder) = folder else {
+        return Ok(());
+    };
+    match folder.sync_all() {
         Err(error) if error.raw_os_error() == Some(libc::EINVAL) => Ok(()),
         other => other,
     }
