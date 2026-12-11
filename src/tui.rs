@@ -36,6 +36,7 @@ pub struct Row {
     kind: Kind,
     value: String,
     help: String,
+    words: String,
     status: Option<Status>,
 }
 
@@ -44,6 +45,7 @@ pub struct Page {
     rows: Vec<Row>,
     cursor: usize,
     top: usize,
+    filter: String,
 }
 
 pub struct Screen {
@@ -191,6 +193,7 @@ impl Row {
             kind,
             value,
             help: String::new(),
+            words: label.to_lowercase(),
             status: None,
         }
     }
@@ -201,6 +204,15 @@ impl Row {
 
     pub fn help(mut self, text: &str) -> Row {
         self.help = text.to_string();
+        self.words = format!("{} {}", self.words, text.to_lowercase());
+        self
+    }
+
+    pub fn keywords(mut self, words: &[&str]) -> Row {
+        for word in words {
+            self.words.push(' ');
+            self.words.push_str(&word.to_lowercase());
+        }
         self
     }
 
@@ -221,6 +233,10 @@ impl Row {
         !matches!(self.kind, Kind::Heading)
     }
 
+    fn matches(&self, filter: &str) -> bool {
+        self.selectable() && found(&self.words, filter)
+    }
+
     fn shown(&self) -> String {
         match &self.kind {
             Kind::Heading => String::new(),
@@ -236,6 +252,7 @@ impl Page {
             rows: Vec::new(),
             cursor: 0,
             top: 0,
+            filter: String::new(),
         }
     }
 
@@ -249,7 +266,9 @@ impl Page {
     }
 
     fn shown(&self) -> Vec<usize> {
-        (0..self.rows.len()).collect()
+        (0..self.rows.len())
+            .filter(|at| self.filter.is_empty() || self.rows[*at].matches(&self.filter))
+            .collect()
     }
 
     fn current(&self) -> Option<usize> {
@@ -297,9 +316,24 @@ impl Page {
             KeyCode::PageDown => self.walk(1, JUMP),
             KeyCode::Home => self.walk(-1, self.rows.len()),
             KeyCode::End => self.walk(1, self.rows.len()),
+            KeyCode::Esc if !self.filter.is_empty() => {
+                self.filter.clear();
+                self.cursor = 0;
+                self.settle();
+            }
             KeyCode::Esc => return Done::Leave,
             _ if control(&key, 'c') => return Done::Leave,
+            KeyCode::Backspace if !self.filter.is_empty() => {
+                self.filter.pop();
+                self.cursor = 0;
+                self.settle();
+            }
             _ => {}
+        }
+        if let Some(letter) = typed(&key) {
+            self.filter.push(letter);
+            self.cursor = 0;
+            self.settle();
         }
         Done::Stay
     }
@@ -332,7 +366,14 @@ impl Page {
 
     fn keys(&self) -> Vec<String> {
         let pair = |keys: &str, word: &str| format!("{keys} {}", t(word, &[]));
-        vec![pair("Esc", "goes back")]
+        vec![
+            t("Type to search", &[]),
+            if self.filter.is_empty() {
+                pair("Esc", "goes back")
+            } else {
+                pair("Esc", "clears the search")
+            },
+        ]
     }
 
     fn draw(&mut self, area: ratatui::layout::Rect, notice: &str) -> Vec<Line<'static>> {
@@ -354,7 +395,11 @@ impl Page {
                 self.top -= 1;
             }
         }
-        let mut lines = vec![Line::from(bold(cut(&self.title, width))), Line::default()];
+        let mut title = vec![bold(cut(&self.title, width))];
+        if !self.filter.is_empty() {
+            title.push(dim(format!("  ·  {} {}", t("Search:", &[]), self.filter)));
+        }
+        let mut lines = vec![Line::from(title), Line::default()];
         let mut used = 0;
         for (index, at) in shown.iter().enumerate().skip(self.top) {
             let focused = Some(*at) == current && index == self.cursor;
@@ -364,6 +409,10 @@ impl Page {
                     used += 1;
                 }
             }
+        }
+        if shown.is_empty() {
+            lines.push(Line::from(dim(format!("  {}", t("Nothing matches", &[])))));
+            used += 1;
         }
         lines.extend((used..room).map(|_| Line::default()));
         let help = if notice.is_empty() {
