@@ -239,3 +239,88 @@ impl Conf {
         Ok(())
     }
 }
+
+pub struct Options {
+    from: PathBuf,
+    into: PathBuf,
+}
+
+impl Options {
+    pub fn new(package: &str, into: impl Into<PathBuf>) -> Options {
+        Options {
+            from: paths::package(package).join("options"),
+            into: into.into(),
+        }
+    }
+
+    pub fn sway() -> Options {
+        Options::new("desktop", paths::yours("sway"))
+    }
+
+    fn names(folder: &Path, keep: impl Fn(&std::fs::DirEntry) -> bool) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| keep(entry))
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| plain_name(name) && !name.starts_with('.'))
+            .collect();
+        names.sort();
+        names
+    }
+
+    pub fn available(&self) -> Vec<String> {
+        Options::names(&self.from, |entry| entry.path().is_file())
+    }
+
+    fn ours(&self, option: &str) -> bool {
+        std::fs::read_link(self.into.join(option))
+            .is_ok_and(|target| target == self.from.join(option))
+    }
+
+    pub fn on(&self) -> Vec<String> {
+        Options::names(&self.into, |entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| self.ours(name))
+        })
+    }
+
+    pub fn is_on(&self, option: &str) -> bool {
+        plain_name(option) && self.ours(option)
+    }
+
+    pub fn set(&self, option: &str, on: bool) -> io::Result<()> {
+        let bad = |what: String| io::Error::new(io::ErrorKind::InvalidInput, what);
+        if !plain_name(option) {
+            return Err(bad(format!("{option} isn't an option's name")));
+        }
+        let link = self.into.join(option);
+        let taken = std::fs::symlink_metadata(&link).is_ok();
+        if on {
+            let target = self.from.join(option);
+            if !target.is_file() {
+                return Err(bad(format!("there's no option {option}")));
+            }
+            if taken && !self.ours(option) {
+                return Err(bad(format!(
+                    "{} is your own file, so it's left as it is",
+                    link.display()
+                )));
+            }
+            std::fs::create_dir_all(&self.into)?;
+            fs::link(&target, &link)
+        } else if !taken {
+            Ok(())
+        } else if self.ours(option) {
+            std::fs::remove_file(&link)
+        } else {
+            Err(bad(format!(
+                "{} is your own file, so it's left as it is",
+                link.display()
+            )))
+        }
+    }
+}
