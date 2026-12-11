@@ -27,7 +27,31 @@ pub struct Bus {
 }
 
 fn failed(error: zbus::Error) -> io::Error {
-    io::Error::other(error.to_string())
+    let kind = match &error {
+        zbus::Error::InputOutput(error) => error.kind(),
+        zbus::Error::MethodError(name, _, _) => match name.as_str() {
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+            | "org.freedesktop.DBus.Error.NameHasNoOwner"
+            | "org.freedesktop.DBus.Error.UnknownObject"
+            | "org.freedesktop.DBus.Error.UnknownInterface"
+            | "org.freedesktop.DBus.Error.UnknownMethod"
+            | "org.freedesktop.DBus.Error.UnknownProperty" => io::ErrorKind::NotFound,
+            "org.freedesktop.DBus.Error.NoReply" | "org.freedesktop.DBus.Error.Timeout" => {
+                io::ErrorKind::TimedOut
+            }
+            "org.freedesktop.DBus.Error.AccessDenied"
+            | "org.freedesktop.DBus.Error.AuthFailed"
+            | "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired" => {
+                io::ErrorKind::PermissionDenied
+            }
+            name if name.ends_with(".NotAuthorized") || name.ends_with(".PermissionDenied") => {
+                io::ErrorKind::PermissionDenied
+            }
+            _ => io::ErrorKind::Other,
+        },
+        _ => io::ErrorKind::Other,
+    };
+    io::Error::new(kind, error.to_string())
 }
 
 pub(crate) fn within<T>(
