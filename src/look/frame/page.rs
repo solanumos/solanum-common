@@ -21,6 +21,7 @@ pub(super) struct Sheet {
     pub(super) title: gtk::Label,
     pub(super) list: gtk::ListBox,
     pub(super) extras: gtk::Box,
+    next: RefCell<String>,
     frame: Weak,
 }
 
@@ -41,6 +42,15 @@ impl Page {
         list.connect_row_activated(|_, row| {
             if let Some(row) = row.downcast_ref::<Row>() {
                 row.activated();
+            }
+        });
+        list.set_header_func(|row, _| {
+            let heading = row
+                .downcast_ref::<Row>()
+                .map(Row::heading)
+                .unwrap_or_default();
+            if !heading.is_empty() && row.header().is_none() {
+                row.set_header(Some(&caption(&heading, "heading")));
             }
         });
         let page_name = label.to_lowercase();
@@ -66,6 +76,7 @@ impl Page {
             title,
             list,
             extras,
+            next: RefCell::default(),
             frame,
         }))
     }
@@ -75,8 +86,13 @@ impl Page {
     }
 
     pub fn add(&self, row: &Row) {
+        row.set_heading(self.0.next.take());
         self.0.list.append(row);
         self.0.frame.with(|frame| frame.refresh());
+    }
+
+    pub fn heading(&self, text: &str) {
+        self.0.next.replace(text.to_string());
     }
 
     pub fn append(&self, widget: &impl IsA<gtk::Widget>) {

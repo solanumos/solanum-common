@@ -79,6 +79,7 @@ struct State {
     value: RefCell<String>,
     changed: RefCell<Option<Heard>>,
     words: RefCell<String>,
+    heading: RefCell<String>,
     quiet: Cell<bool>,
 }
 
@@ -128,6 +129,7 @@ impl Row {
             value: RefCell::new(value),
             changed: RefCell::default(),
             words: RefCell::new(label.to_lowercase()),
+            heading: RefCell::default(),
             quiet: Cell::new(false),
         };
         let _ = row.imp().state.set(state);
@@ -297,5 +299,13 @@ impl Row {
         words
             .iter()
             .all(|word| all.contains(word.as_str()) || page.contains(word.as_str()))
+    }
+
+    pub(super) fn heading(&self) -> String {
+        self.state().heading.borrow().clone()
+    }
+
+    pub(super) fn set_heading(&self, text: String) {
+        self.state().heading.replace(text);
     }
 }
