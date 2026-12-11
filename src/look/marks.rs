@@ -1,0 +1,123 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use gtk::{cairo, glib};
+use gtk4 as gtk;
+
+use crate::status::Status;
+use crate::words::t;
+
+const SIZE: i32 = 11;
+
+fn word(status: Status) -> String {
+    match status {
+        Status::Pass => t("Pass", &[]),
+        Status::Fail => t("Fail", &[]),
+        Status::Warn => t("Warn", &[]),
+        Status::Running => String::from("..."),
+        Status::NotRun => String::from("--"),
+    }
+}
+
+pub(super) fn told(status: Status) -> String {
+    match status {
+        Status::Pass => t("Passed", &[]),
+        Status::Fail => t("Failed", &[]),
+        Status::Warn => t("Warning", &[]),
+        Status::Running => t("Running", &[]),
+        Status::NotRun => t("Not run", &[]),
+    }
+}
+
+fn lit(status: Status, x: i32, y: i32, phase: i32) -> bool {
+    let edge = x == 0 || y == 0 || x == SIZE - 1 || y == SIZE - 1;
+    match status {
+        Status::Pass => true,
+        Status::Fail => edge || (x + y) % 3 == 0,
+        Status::Warn => edge || (x + y) % 2 == 0,
+        Status::Running => edge || (x + y + phase) % 2 == 0,
+        Status::NotRun => edge,
+    }
+}
+
+#[derive(Clone)]
+pub struct Mark {
+    root: gtk::Box,
+    pattern: gtk::DrawingArea,
+    word: gtk::Label,
+    status: Rc<Cell<Status>>,
+}
+
+fn paint(area: &gtk::DrawingArea, cr: &cairo::Context) {
+    let colour = area.color();
+    cr.set_source_rgba(
+        colour.red().into(),
+        colour.green().into(),
+        colour.blue().into(),
+        colour.alpha().into(),
+    );
+}
+
+fn plain() -> gtk::DrawingArea {
+    glib::Object::builder()
+        .property("accessible-role", gtk::AccessibleRole::Presentation)
+        .build()
+}
+
+impl Mark {
+    pub fn new(status: Status) -> Mark {
+        let root: gtk::Box = glib::Object::builder()
+            .property("accessible-role", gtk::AccessibleRole::Img)
+            .property("spacing", 4)
+            .build();
+        root.add_css_class("mark");
+        let pattern = plain();
+        pattern.set_content_width(SIZE);
+        pattern.set_content_height(SIZE);
+        pattern.set_valign(gtk::Align::Center);
+        let word = gtk::Label::new(None);
+        word.add_css_class("word");
+        word.set_width_chars(4);
+        word.set_xalign(0.0);
+        word.update_state(&[gtk::accessible::State::Hidden(true)]);
+        root.append(&pattern);
+        root.append(&word);
+        let mark = Mark {
+            root,
+            pattern,
+            word,
+            status: Rc::new(Cell::new(status)),
+        };
+        let shown = mark.status.clone();
+        mark.pattern.set_draw_func(move |area, cr, _, _| {
+            paint(area, cr);
+            for y in 0..SIZE {
+                for x in 0..SIZE {
+                    if lit(shown.get(), x, y, 0) {
+                        cr.rectangle(x.into(), y.into(), 1.0, 1.0);
+                    }
+                }
+            }
+            cr.fill().ok();
+        });
+        mark.set(status);
+        mark
+    }
+
+    pub fn set(&self, status: Status) {
+        self.status.set(status);
+        self.word.set_text(&word(status));
+        self.root
+            .update_property(&[gtk::accessible::Property::Label(&told(status))]);
+        self.pattern.queue_draw();
+    }
+
+    pub fn status(&self) -> Status {
+        self.status.get()
+    }
+
+    pub fn widget(&self) -> &gtk::Box {
+        &self.root
+    }
+}

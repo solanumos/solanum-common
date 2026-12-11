@@ -1,11 +1,13 @@
 mod css;
 mod layer;
+mod marks;
 
 use std::sync::OnceLock;
 
 pub use gtk4 as gtk;
 pub use gtk4_layer_shell as layer_shell;
 pub use layer::{Edge, Layer, layer, reserve};
+pub use marks::Mark;
 
 use gtk::glib;
 use gtk::prelude::*;
