@@ -9,8 +9,27 @@ use gtk4 as gtk;
 use crate::status::Status;
 use crate::words::t;
 
+const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+const UNIT: i32 = 4;
 const SIZE: i32 = 11;
 const TICK: Duration = Duration::from_millis(120);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Quarter,
+    Half,
+    Step(u8),
+}
+
+impl Tone {
+    fn level(self) -> u8 {
+        match self {
+            Tone::Quarter => 4,
+            Tone::Half => 8,
+            Tone::Step(step) => step.min(16),
+        }
+    }
+}
 
 fn word(status: Status) -> String {
     match status {
@@ -156,4 +175,37 @@ impl Mark {
     pub fn widget(&self) -> &gtk::Box {
         &self.root
     }
+}
+
+fn pattern(class: &str, lit: impl Fn(i32, i32) -> bool + 'static) -> gtk::DrawingArea {
+    let area = plain();
+    area.add_css_class(class);
+    area.set_draw_func(move |area, cr, width, height| {
+        paint(area, cr);
+        for y in 0..(height + UNIT - 1) / UNIT {
+            for x in 0..(width + UNIT - 1) / UNIT {
+                if lit(x, y) {
+                    cr.rectangle(
+                        (x * UNIT).into(),
+                        (y * UNIT).into(),
+                        UNIT.into(),
+                        UNIT.into(),
+                    );
+                }
+            }
+        }
+        cr.fill().ok();
+    });
+    area
+}
+
+pub fn dither(tone: Tone) -> gtk::DrawingArea {
+    let level = tone.level();
+    pattern("dither", move |x, y| {
+        BAYER[y.rem_euclid(4) as usize][x.rem_euclid(4) as usize] < level
+    })
+}
+
+pub fn hatch() -> gtk::DrawingArea {
+    pattern("hatch", |x, y| (x + y) % 4 == 0)
 }
