@@ -13,6 +13,7 @@ use zbus::proxy::{Builder, CacheProperties, MethodFlags};
 use zbus::zvariant::{DynamicType, ObjectPath, OwnedValue, Type, Value};
 use zbus::{Connection, MatchRule, Message, MessageStream, Proxy};
 
+pub mod bluez;
 pub mod logind;
 pub mod network;
 pub mod profiles;
