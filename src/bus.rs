@@ -10,10 +10,11 @@ use zbus::export::futures_util::stream::{SelectAll, StreamExt};
 use zbus::export::serde::de::DeserializeOwned;
 use zbus::message::Type as Kind;
 use zbus::proxy::{Builder, CacheProperties, MethodFlags};
-use zbus::zvariant::{DynamicType, OwnedValue, Type, Value};
+use zbus::zvariant::{DynamicType, ObjectPath, OwnedValue, Type, Value};
 use zbus::{Connection, MatchRule, Message, MessageStream, Proxy};
 
 pub mod logind;
+pub mod network;
 pub mod profiles;
 pub mod upower;
 
@@ -116,6 +117,14 @@ pub(crate) fn text(props: &Props, key: &str) -> String {
         .and_then(|value| <&str>::try_from(value).ok())
         .unwrap_or_default()
         .to_string()
+}
+
+pub(crate) fn object(props: &Props, key: &str) -> String {
+    props
+        .get(key)
+        .and_then(|value| <&ObjectPath>::try_from(value).ok())
+        .map(|path| path.as_str().to_string())
+        .unwrap_or_default()
 }
 
 pub(crate) fn flag(props: &Props, key: &str) -> bool {
