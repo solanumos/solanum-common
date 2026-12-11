@@ -17,7 +17,11 @@ fn setting(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
 }
 
-fn languages() -> Vec<String> {
+fn wanted() -> Vec<String> {
+    let own = bare(&setting("SOLANUM_LANGUAGE")).to_string();
+    if !own.is_empty() {
+        return vec![own];
+    }
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
         .into_iter()
         .map(setting)
@@ -32,6 +36,11 @@ fn languages() -> Vec<String> {
         .map(|entry| bare(entry).to_string())
         .collect();
     wanted.push(locale);
+    wanted
+}
+
+fn languages() -> Vec<String> {
+    let wanted = wanted();
     let mut names = Vec::new();
     for language in wanted {
         let short = language.split('_').next().unwrap_or("").to_string();
