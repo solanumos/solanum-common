@@ -1,6 +1,7 @@
 use std::env;
 use std::io::{self, IsTerminal, Stdout};
-use std::sync::Once;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Once, OnceLock};
 use std::time::Duration;
 
 use crossterm::event::{self, Event as Input, KeyCode, KeyEvent, KeyEventKind};
@@ -14,6 +15,11 @@ use ratatui::widgets::Paragraph;
 
 use crate::events;
 use crate::words::t;
+
+const LEAVE: &[u8] = b"\x1b[?1049l\x1b[?25h";
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static SAVED: OnceLock<libc::termios> = OnceLock::new();
 
 pub struct Screen {
     terminal: Terminal<CrosstermBackend<Stdout>>,
@@ -76,9 +82,30 @@ fn restore() {
     let _ = execute!(io::stdout(), LeaveAlternateScreen, cursor::Show);
 }
 
+extern "C" fn ended(signal: libc::c_int) {
+    if ACTIVE.load(Ordering::SeqCst) {
+        if let Some(saved) = SAVED.get() {
+            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, saved) };
+        }
+        unsafe { libc::write(libc::STDOUT_FILENO, LEAVE.as_ptr().cast(), LEAVE.len()) };
+    }
+    unsafe {
+        libc::signal(signal, libc::SIG_DFL);
+        libc::raise(signal);
+    }
+}
+
 fn guarded() {
     static HOOK: Once = Once::new();
     HOOK.call_once(|| {
+        let mut saved: libc::termios = unsafe { std::mem::zeroed() };
+        if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut saved) } == 0 {
+            let _ = SAVED.set(saved);
+        }
+        let handler = ended as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
+            unsafe { libc::signal(signal, handler) };
+        }
         let before = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             restore();
@@ -91,6 +118,7 @@ impl Screen {
     pub fn start() -> io::Result<Screen> {
         guarded();
         terminal::enable_raw_mode()?;
+        ACTIVE.store(true, Ordering::SeqCst);
         if let Err(error) = execute!(io::stdout(), EnterAlternateScreen, cursor::Hide) {
             restore();
             return Err(error);
@@ -179,6 +207,7 @@ impl Screen {
 
 impl Drop for Screen {
     fn drop(&mut self) {
+        ACTIVE.store(false, Ordering::SeqCst);
         restore();
     }
 }
