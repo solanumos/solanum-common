@@ -17,14 +17,39 @@ use crate::events;
 use crate::status::Status;
 use crate::words::t;
 
+const LABEL: usize = 34;
 const JUMP: usize = 10;
 const LEAVE: &[u8] = b"\x1b[?1049l\x1b[?25h";
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static SAVED: OnceLock<libc::termios> = OnceLock::new();
 
+#[derive(Clone)]
+enum Kind {
+    Heading,
+    Note,
+}
+
+#[derive(Clone)]
+pub struct Row {
+    label: String,
+    kind: Kind,
+    value: String,
+}
+
+pub struct Page {
+    title: String,
+    rows: Vec<Row>,
+    cursor: usize,
+}
+
 pub struct Screen {
     terminal: Terminal<CrosstermBackend<Stdout>>,
+}
+
+enum Done {
+    Stay,
+    Leave,
 }
 
 fn console() -> bool {
@@ -149,6 +174,149 @@ fn hints(pairs: &[String]) -> Line<'static> {
     Line::from(dim(pairs.join(" · ")))
 }
 
+impl Row {
+    fn build(label: &str, kind: Kind, value: String) -> Row {
+        Row {
+            label: label.to_string(),
+            kind,
+            value,
+        }
+    }
+
+    pub fn note(label: &str, detail: &str) -> Row {
+        Row::build(label, Kind::Note, detail.to_string())
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+
+    fn selectable(&self) -> bool {
+        !matches!(self.kind, Kind::Heading)
+    }
+
+    fn shown(&self) -> String {
+        match &self.kind {
+            Kind::Heading => String::new(),
+            Kind::Note => self.value.clone(),
+        }
+    }
+}
+
+impl Page {
+    pub fn new(title: &str) -> Page {
+        Page {
+            title: title.to_string(),
+            rows: Vec::new(),
+            cursor: 0,
+        }
+    }
+
+    pub fn row(mut self, row: Row) -> Page {
+        self.rows.push(row);
+        self
+    }
+
+    pub fn heading(self, text: &str) -> Page {
+        self.row(Row::build(text, Kind::Heading, String::new()))
+    }
+
+    fn shown(&self) -> Vec<usize> {
+        (0..self.rows.len()).collect()
+    }
+
+    fn current(&self) -> Option<usize> {
+        let shown = self.shown();
+        shown
+            .get(self.cursor)
+            .copied()
+            .filter(|at| self.rows[*at].selectable())
+    }
+
+    fn settle(&mut self) {
+        let shown = self.shown();
+        self.cursor = self.cursor.min(shown.len().saturating_sub(1));
+        if self.current().is_none() && !self.step(1) {
+            self.step(-1);
+        }
+    }
+
+    fn step(&mut self, delta: isize) -> bool {
+        let shown = self.shown();
+        let mut at = self.cursor as isize + delta;
+        while at >= 0 && (at as usize) < shown.len() {
+            if self.rows[shown[at as usize]].selectable() {
+                self.cursor = at as usize;
+                return true;
+            }
+            at += delta;
+        }
+        false
+    }
+
+    fn press(&mut self, key: KeyEvent) -> Done {
+        match key.code {
+            KeyCode::Esc => return Done::Leave,
+            _ if control(&key, 'c') => return Done::Leave,
+            _ => {}
+        }
+        Done::Stay
+    }
+
+    fn lines(&self, at: usize, focused: bool, width: usize) -> Vec<Line<'static>> {
+        let row = &self.rows[at];
+        if let Kind::Heading = row.kind {
+            return vec![Line::from(bold(cut(&row.label, width)))];
+        }
+        let value = row.shown();
+        let label = row.label.clone();
+        let text = if value.is_empty() {
+            label
+        } else {
+            format!("{label:<LABEL$} {value}")
+        };
+        let text = cut(&text, width.saturating_sub(3));
+        let first = if focused {
+            Line::from(vec![Span::raw(">"), inverted(format!(" {text} "))])
+        } else {
+            Line::from(format!("  {text}"))
+        };
+        vec![first]
+    }
+
+    fn keys(&self) -> Vec<String> {
+        let pair = |keys: &str, word: &str| format!("{keys} {}", t(word, &[]));
+        vec![pair("Esc", "goes back")]
+    }
+
+    fn draw(&mut self, area: ratatui::layout::Rect) -> Vec<Line<'static>> {
+        let width = area.width as usize;
+        let height = area.height as usize;
+        let room = height.saturating_sub(4).max(1);
+        let shown = self.shown();
+        let current = self.current();
+        let mut lines = vec![Line::from(bold(cut(&self.title, width))), Line::default()];
+        let mut used = 0;
+        for (index, at) in shown.iter().enumerate() {
+            let focused = Some(*at) == current && index == self.cursor;
+            for line in self.lines(*at, focused, width) {
+                if used < room {
+                    lines.push(line);
+                    used += 1;
+                }
+            }
+        }
+        lines.extend((used..room).map(|_| Line::default()));
+        lines.push(Line::default());
+        lines.push(hints(&self.keys()));
+        lines
+    }
+}
+
 fn restore() {
     let _ = terminal::disable_raw_mode();
     let _ = execute!(io::stdout(), LeaveAlternateScreen, cursor::Show);
@@ -184,6 +352,11 @@ fn guarded() {
             before(info);
         }));
     });
+}
+
+pub fn run(page: Page) -> io::Result<()> {
+    let mut screen = Screen::start()?;
+    screen.open(page)
 }
 
 impl Screen {
@@ -232,6 +405,20 @@ impl Screen {
         match event::read()? {
             Input::Key(key) if key.kind != KeyEventKind::Release => Ok(Some(key)),
             _ => Ok(None),
+        }
+    }
+
+    pub fn open(&mut self, mut page: Page) -> io::Result<()> {
+        page.settle();
+        loop {
+            self.paint(|area| page.draw(area))?;
+            let Some(key) = self.key(None)? else {
+                continue;
+            };
+            match page.press(key) {
+                Done::Stay => {}
+                Done::Leave => return Ok(()),
+            }
         }
     }
 
