@@ -15,13 +15,23 @@ struct Choice {
 }
 
 impl Choice {
-    fn at(&self, value: &str) -> Option<u32> {
-        let at = self.values.borrow().iter().position(|each| each == value)?;
-        u32::try_from(at).ok()
+    fn skip(&self) -> usize {
+        usize::from(self.blank.get())
     }
 
-    fn fill(&self, choices: &[(&str, &str)], value: &str) -> bool {
-        let kept = choices.iter().any(|(each, _)| *each == value);
+    fn at(&self, value: &str) -> Option<u32> {
+        let skip = self.skip();
+        let values = self.values.borrow();
+        let at = values.iter().skip(skip).position(|each| each == value)?;
+        u32::try_from(at + skip).ok()
+    }
+
+    fn picked(&self) -> bool {
+        !self.blank.get() || self.menu.selected() != 0
+    }
+
+    fn fill(&self, choices: &[(&str, &str)], value: Option<&str>) -> bool {
+        let kept = value.is_some_and(|value| choices.iter().any(|(each, _)| *each == value));
         let all: Vec<(&str, &str)> = (!kept)
             .then_some(("", ""))
             .into_iter()
@@ -34,27 +44,34 @@ impl Choice {
             .replace(labels.iter().map(|label| label.to_string()).collect());
         self.blank.set(!kept);
         self.menu.set_model(Some(&gtk::StringList::new(&labels)));
-        self.menu
-            .set_selected(self.at(if kept { value } else { "" }).unwrap_or(0));
+        let at = value.filter(|_| kept).and_then(|value| self.at(value));
+        self.menu.set_selected(at.unwrap_or(0));
         kept
     }
 
-    fn real(&self) -> Vec<(String, String)> {
-        let skip = usize::from(self.blank.get());
-        let values = self.values.borrow();
-        let labels = self.labels.borrow();
-        values
+    fn unblank(&self, value: &str) {
+        let real: Vec<(String, String)> = {
+            let values = self.values.borrow();
+            let labels = self.labels.borrow();
+            let pairs = values.iter().cloned().zip(labels.iter().cloned());
+            pairs.skip(self.skip()).collect()
+        };
+        let pairs: Vec<(&str, &str)> = real
             .iter()
-            .cloned()
-            .zip(labels.iter().cloned())
-            .skip(skip)
-            .collect()
+            .map(|(value, label)| (value.as_str(), label.as_str()))
+            .collect();
+        self.fill(&pairs, Some(value));
     }
 }
 
 impl Control for Choice {
     fn set(&self, value: &str) -> Option<String> {
-        self.menu.set_selected(self.at(value)?);
+        let at = self.at(value)?;
+        if self.blank.get() {
+            self.unblank(value);
+        } else {
+            self.menu.set_selected(at);
+        }
         Some(value.to_string())
     }
 
@@ -103,7 +120,7 @@ impl Row {
             labels: RefCell::default(),
             blank: Cell::new(false),
         };
-        let value = if choice.fill(choices, value) {
+        let value = if choice.fill(choices, Some(value)) {
             value
         } else {
             ""
@@ -119,8 +136,12 @@ impl Row {
         let weak = row.downgrade();
         menu.connect_selected_notify(move |menu| {
             weak.with(|row| {
-                let mut value = None;
+                if row.state().quiet.get() {
+                    return;
+                }
+                let (mut value, mut picked) = (None, true);
                 row.with::<Choice>(|choice| {
+                    picked = choice.picked();
                     value = choice
                         .values
                         .borrow()
@@ -128,10 +149,10 @@ impl Row {
                         .cloned();
                 });
                 match value {
-                    Some(value) if value.is_empty() => row.unpick(),
+                    Some(_) if !picked => row.unpick(),
                     Some(value) => {
                         row.report(value);
-                        row.unblank();
+                        row.settle();
                     }
                     None => {}
                 }
@@ -149,7 +170,8 @@ impl Row {
         let value = self.value();
         let mut kept = true;
         self.with::<Choice>(|choice| {
-            kept = self.quietly(|| choice.fill(choices, &value));
+            let picked = choice.picked().then_some(value.as_str());
+            kept = self.quietly(|| choice.fill(choices, picked));
             let left = if kept { value.clone() } else { String::new() };
             self.state().value.replace(left);
         });
@@ -164,7 +186,7 @@ impl Row {
         });
     }
 
-    fn unblank(&self) {
+    fn settle(&self) {
         let mut blank = false;
         self.with::<Choice>(|choice| blank = choice.blank.get());
         if !blank {
@@ -173,13 +195,11 @@ impl Row {
         let weak = self.downgrade();
         glib::idle_add_local_once(move || {
             weak.with(|row| {
+                let value = row.value();
                 row.with::<Choice>(|choice| {
-                    let real = choice.real();
-                    let pairs: Vec<(&str, &str)> = real
-                        .iter()
-                        .map(|(value, label)| (value.as_str(), label.as_str()))
-                        .collect();
-                    row.quietly(|| choice.fill(&pairs, &row.value()));
+                    if choice.blank.get() && choice.picked() {
+                        row.quietly(|| choice.unblank(&value));
+                    }
                 })
             })
         });
