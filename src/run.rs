@@ -39,6 +39,7 @@ pub(crate) struct Ended {
     pub(crate) code: Option<i32>,
     pub(crate) signal: Option<i32>,
     pub(crate) timed_out: bool,
+    pub(crate) stopped: bool,
     pub(crate) cut_short: bool,
 }
 
@@ -313,6 +314,7 @@ impl Limit {
                 let stop = watcher.stopped();
                 if (late || stop) && !watcher.held() {
                     ended.timed_out = late;
+                    ended.stopped = !late;
                     match watcher.ask() {
                         Some(grace) => asked = Some((now, grace)),
                         None if signal(target, libc::SIGTERM) => termed = Some(now),

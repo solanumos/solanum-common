@@ -5,12 +5,12 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::mem::ManuallyDrop;
-use std::os::fd::FromRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -22,6 +22,7 @@ use crate::words::t;
 const LINE: usize = 64 * 1024;
 const ERRORS: usize = 16 * 1024;
 const QUEUED: usize = 1024;
+const GRACE: Duration = Duration::from_secs(10);
 const TICK: Duration = Duration::from_millis(100);
 
 static IN: AtomicI32 = AtomicI32::new(0);
@@ -74,6 +75,8 @@ pub struct Ending {
 pub struct Events {
     events: Receiver<Event>,
     runner: Option<JoinHandle<Ending>>,
+    stdin: Arc<Mutex<Option<File>>>,
+    stop: Arc<AtomicBool>,
     id: u32,
     ending: Option<Ending>,
 }
@@ -88,6 +91,8 @@ struct Reader {
     sender: SyncSender<Event>,
     waiting: VecDeque<Event>,
     errors: Vec<u8>,
+    stdin: Arc<Mutex<Option<File>>>,
+    stop: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -437,6 +442,24 @@ pub fn stopped() -> bool {
     locked(&listener().heard).stopped
 }
 
+fn write(stdin: &Mutex<Option<File>>, line: &str) -> io::Result<()> {
+    let mut stdin = locked(stdin);
+    let Some(input) = stdin.as_mut() else {
+        return Err(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "the program no longer reads",
+        ));
+    };
+    let written = input.write_all(format!("{line}\n").as_bytes());
+    if written
+        .as_ref()
+        .is_err_and(|error| error.kind() != io::ErrorKind::WouldBlock)
+    {
+        *stdin = None;
+    }
+    written
+}
+
 impl Watcher for Reader {
     fn heard(&mut self, pipe: usize, data: &[u8]) -> bool {
         if pipe == 0 {
@@ -470,6 +493,15 @@ impl Watcher for Reader {
         }
         false
     }
+
+    fn stopped(&mut self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    fn ask(&mut self) -> Option<Duration> {
+        let _ = write(&self.stdin, r#"{"kind":"stop"}"#);
+        Some(GRACE)
+    }
 }
 
 impl Reader {
@@ -487,6 +519,7 @@ impl Reader {
                 break;
             }
         }
+        *locked(&self.stdin) = None;
         let mut errors = String::from_utf8_lossy(&self.errors).trim().to_string();
         let ended = ended.unwrap_or_else(|error| {
             errors = error.to_string();
@@ -496,7 +529,7 @@ impl Reader {
             code: ended.code,
             signal: ended.signal,
             timed_out: ended.timed_out,
-            stopped: ended.timed_out,
+            stopped: ended.stopped || ended.timed_out || self.stop.load(Ordering::SeqCst),
             errors,
         }
     }
@@ -511,17 +544,28 @@ impl Events {
 
     pub(crate) fn start(mut command: Command, limit: Duration) -> io::Result<Events> {
         command
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let child = command.spawn()?;
+        let mut child = command.spawn()?;
         let id = child.id();
+        let stdin = child
+            .stdin
+            .take()
+            .map(|pipe| File::from(OwnedFd::from(pipe)));
+        if let Some(pipe) = &stdin {
+            run::nonblocking(pipe.as_raw_fd())?;
+        }
+        let stdin = Arc::new(Mutex::new(stdin));
+        let stop = Arc::new(AtomicBool::new(false));
         let (sender, events) = mpsc::sync_channel(QUEUED);
         let reader = Reader {
             lines: Lines::default(),
             sender,
             waiting: VecDeque::new(),
             errors: Vec::new(),
+            stdin: Arc::clone(&stdin),
+            stop: Arc::clone(&stop),
         };
         let runner = thread::Builder::new()
             .name("events-run".to_string())
@@ -529,6 +573,8 @@ impl Events {
         Ok(Events {
             events,
             runner: Some(runner),
+            stdin,
+            stop,
             id,
             ending: None,
         })
@@ -536,6 +582,17 @@ impl Events {
 
     pub fn id(&self) -> u32 {
         self.id
+    }
+
+    pub fn answer(&mut self, text: &str) -> io::Result<()> {
+        let mut object = Map::new();
+        object.insert("kind".to_string(), Value::from("answer"));
+        object.insert("text".to_string(), Value::from(text));
+        write(&self.stdin, &Value::Object(object).to_string())
+    }
+
+    pub fn stop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
     }
 
     pub fn ended(&self) -> bool {
@@ -582,6 +639,14 @@ impl Iterator for Events {
             if self.ending.is_some() {
                 return None;
             }
+        }
+    }
+}
+
+impl Drop for Events {
+    fn drop(&mut self) {
+        if self.ending.is_none() {
+            self.stop.store(true, Ordering::SeqCst);
         }
     }
 }
