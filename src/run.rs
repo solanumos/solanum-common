@@ -2,7 +2,9 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::thread;
 use std::time::{Duration, Instant};
 
 const GRACE: Duration = Duration::from_secs(3);
@@ -270,4 +272,31 @@ impl Limit {
         output.signal = status.signal();
         Ok(output)
     }
+}
+
+pub fn detach<S: AsRef<OsStr>>(program: &str, args: &[S]) -> io::Result<()> {
+    let managed = std::env::var_os("XDG_RUNTIME_DIR")
+        .is_some_and(|folder| Path::new(&folder).join("systemd/private").exists());
+    let mut command = if managed {
+        let mut command = Command::new("systemd-run");
+        command
+            .args(["--user", "--scope", "--collect", "--quiet", "--"])
+            .arg(program);
+        command
+    } else {
+        Command::new(program)
+    };
+    command
+        .args(args)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = command.spawn()?;
+    thread::Builder::new()
+        .name(String::from("reaper"))
+        .spawn(move || {
+            let _ = child.wait();
+        })?;
+    Ok(())
 }
