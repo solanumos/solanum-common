@@ -41,6 +41,7 @@ pub struct Page {
     title: String,
     rows: Vec<Row>,
     cursor: usize,
+    top: usize,
 }
 
 pub struct Screen {
@@ -213,6 +214,7 @@ impl Page {
             title: title.to_string(),
             rows: Vec::new(),
             cursor: 0,
+            top: 0,
         }
     }
 
@@ -313,9 +315,22 @@ impl Page {
         let room = height.saturating_sub(4).max(1);
         let shown = self.shown();
         let current = self.current();
+        let spans: Vec<usize> = vec![1; shown.len()];
+        if spans.is_empty() {
+            self.top = 0;
+        } else {
+            let cursor = self.cursor.min(spans.len() - 1);
+            self.top = self.top.min(cursor);
+            while self.top < cursor && spans[self.top..=cursor].iter().sum::<usize>() > room {
+                self.top += 1;
+            }
+            while self.top > 0 && spans[self.top - 1..].iter().sum::<usize>() <= room {
+                self.top -= 1;
+            }
+        }
         let mut lines = vec![Line::from(bold(cut(&self.title, width))), Line::default()];
         let mut used = 0;
-        for (index, at) in shown.iter().enumerate() {
+        for (index, at) in shown.iter().enumerate().skip(self.top) {
             let focused = Some(*at) == current && index == self.cursor;
             for line in self.lines(*at, focused, width) {
                 if used < room {
