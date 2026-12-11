@@ -83,6 +83,7 @@ struct Verb {
     action: String,
     patterns: Vec<String>,
     takes: Option<RangeInclusive<usize>>,
+    dashes: bool,
     kept: bool,
     described: Option<(String, String)>,
     limit: Duration,
@@ -206,7 +207,8 @@ impl Verb {
         let patterns = self.check()?;
         for (at, arg) in args.iter().enumerate() {
             let pattern = &patterns[at.min(patterns.len().saturating_sub(1))];
-            if arg.len() > LONGEST || !pattern.is_match(arg) {
+            let dashed = !self.dashes && arg.starts_with('-');
+            if dashed || arg.len() > LONGEST || !pattern.is_match(arg) {
                 return Err(t(
                     "Argument %d of %s isn't one it takes",
                     &[&(at + 1), &self.name],
@@ -400,6 +402,7 @@ impl Helper {
             action: name.to_string(),
             patterns,
             takes: None,
+            dashes: false,
             kept: false,
             described: None,
             limit: LIMIT,
@@ -425,6 +428,13 @@ impl Helper {
     pub fn takes(mut self, count: RangeInclusive<usize>) -> Helper {
         if let Some(verb) = self.last("takes") {
             verb.takes = Some(count);
+        }
+        self
+    }
+
+    pub fn dashes(mut self) -> Helper {
+        if let Some(verb) = self.last("dashes") {
+            verb.dashes = true;
         }
         self
     }
