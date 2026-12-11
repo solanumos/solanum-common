@@ -321,6 +321,17 @@ impl NetworkManager {
             saved: saved.as_str().to_string(),
             active: active.as_str().to_string(),
         };
+        match self.joining(&mut watch, &joined, network) {
+            Ok(()) => Ok(joined),
+            Err(error) => {
+                self.bus
+                    .call::<_, ()>(SERVICE, &joined.saved, SAVED, "Delete", &())?;
+                Err(error)
+            }
+        }
+    }
+
+    fn joining(&self, watch: &mut Watch, joined: &Joined, network: &Network) -> io::Result<()> {
         let mut state: u32 = self
             .bus
             .property(SERVICE, &joined.active, ACTIVE, "State")
@@ -340,11 +351,9 @@ impl NetworkManager {
             }
         }
         if state == JOINED {
-            return Ok(joined);
+            return Ok(());
         }
         if reason == NO_SECRETS || reason == LOGIN_FAILED {
-            self.bus
-                .call::<_, ()>(SERVICE, &joined.saved, SAVED, "Delete", &())?;
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!(
