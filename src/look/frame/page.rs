@@ -91,6 +91,23 @@ impl Page {
         self.0.frame.with(|frame| frame.refresh());
     }
 
+    pub fn remove(&self, row: &Row) {
+        if !self.holds(row) {
+            return;
+        }
+        let inside = row
+            .root()
+            .and_then(|root| root.focus())
+            .is_some_and(|focus| focus.is_ancestor(row));
+        if inside {
+            self.0
+                .frame
+                .with(|frame| frame.step(row, 1) || frame.step(row, -1));
+        }
+        self.0.list.remove(row);
+        self.0.frame.with(|frame| frame.refresh());
+    }
+
     pub fn heading(&self, text: &str) {
         self.0.next.replace(text.to_string());
     }
@@ -99,11 +116,23 @@ impl Page {
         self.0.extras.append(widget);
     }
 
+    pub fn clear(&self) {
+        self.0.list.remove_all();
+        while let Some(child) = self.0.extras.first_child() {
+            self.0.extras.remove(&child);
+        }
+        self.0.frame.with(|frame| frame.refresh());
+    }
+
     pub(super) fn rows(&self) -> Vec<Row> {
         let children =
             std::iter::successors(self.0.list.first_child(), |child| child.next_sibling());
         children
             .filter_map(|child| child.downcast::<Row>().ok())
             .collect()
+    }
+
+    pub(super) fn holds(&self, row: &Row) -> bool {
+        row.parent().as_ref() == Some(self.0.list.upcast_ref())
     }
 }
