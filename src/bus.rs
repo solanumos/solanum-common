@@ -18,6 +18,7 @@ pub mod dunst;
 pub mod logind;
 pub mod mpris;
 pub mod network;
+pub mod polkit;
 pub mod profiles;
 pub mod upower;
 
