@@ -79,6 +79,7 @@ struct State {
     control: Rc<dyn Control>,
     kind: Rc<dyn Any>,
     name: gtk::Label,
+    whose: gtk::Label,
     help: gtk::Label,
     mark: Mark,
     value: RefCell<String>,
@@ -109,10 +110,15 @@ impl Row {
             .update_state(&[gtk::accessible::State::Hidden(true)]);
         let (name, help) = (caption(label, "label"), caption("", "help"));
         help.set_visible(false);
+        let whose = caption("", "word");
+        whose.set_visible(false);
+        let title = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        title.append(&name);
+        title.append(&whose);
         let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
         text.set_hexpand(true);
         text.set_valign(gtk::Align::Center);
-        text.append(&name);
+        text.append(&title);
         text.append(&help);
         let right = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         right.add_css_class("control");
@@ -132,6 +138,7 @@ impl Row {
             control: control.clone(),
             kind: control,
             name,
+            whose,
             help,
             mark,
             value: RefCell::new(value),
@@ -192,6 +199,14 @@ impl Row {
         let help = &self.state().help;
         help.set_text(text);
         help.set_visible(!text.is_empty());
+        self.describe();
+        self
+    }
+
+    pub fn whose(self, word: &str) -> Row {
+        let whose = &self.state().whose;
+        whose.set_text(word);
+        whose.set_visible(!word.is_empty());
         self.describe();
         self
     }
@@ -305,7 +320,9 @@ impl Row {
             .then(|| told(state.mark.status()))
             .into_iter()
             .collect::<Vec<_>>();
-        said.extend(Some(state.help.text().to_string()).filter(|help| !help.is_empty()));
+        for label in [&state.whose, &state.help] {
+            said.extend(Some(label.text().to_string()).filter(|text| !text.is_empty()));
+        }
         self.update_property(&[gtk::accessible::Property::Description(&said.join(". "))]);
     }
 
