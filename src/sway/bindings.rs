@@ -476,9 +476,11 @@ impl Keys {
                 text.push('+');
             }
         }
-        for name in awk::order(&held) {
-            if !ORDER.contains(&name.as_str()) {
-                text.push_str(&name);
+        let mut extra: Vec<&str> = Vec::new();
+        for &name in &held {
+            if !ORDER.contains(&name) && !extra.contains(&name) {
+                extra.push(name);
+                text.push_str(name);
                 text.push('+');
             }
         }
