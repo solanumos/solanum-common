@@ -1,14 +1,25 @@
+use std::collections::HashMap;
 use std::io;
 
-use zbus::zvariant::OwnedObjectPath;
+use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-use super::{Bus, Watch, number, object, text};
+use super::{Bus, Props, Watch, number, object, text};
 
 const SERVICE: &str = "org.freedesktop.NetworkManager";
 const PATH: &str = "/org/freedesktop/NetworkManager";
 const MANAGER: &str = "org.freedesktop.NetworkManager";
 const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
+const WIRELESS: &str = "org.freedesktop.NetworkManager.Device.Wireless";
+const POINT: &str = "org.freedesktop.NetworkManager.AccessPoint";
 const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
+const SETTINGS_PATH: &str = "/org/freedesktop/NetworkManager/Settings";
+const SETTINGS: &str = "org.freedesktop.NetworkManager.Settings";
+const SAVED: &str = "org.freedesktop.NetworkManager.Settings.Connection";
+const PRIVACY: u32 = 0x1;
+const PSK: u32 = 0x100;
+const ENTERPRISE: u32 = 0x200;
+const SAE: u32 = 0x400;
+const OWE: u32 = 0x800;
 const ACTIVATED: u32 = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +41,15 @@ pub enum State {
     Online,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lock {
+    Open,
+    Password,
+    Wpa3,
+    Enterprise,
+    Old,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
     pub path: String,
@@ -39,9 +59,46 @@ pub struct Device {
     pub connection: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Network {
+    pub path: String,
+    pub ssid: String,
+    pub strength: u8,
+    pub lock: Lock,
+    pub frequency: u32,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Saved {
+    pub path: String,
+    pub id: String,
+    pub uuid: String,
+    pub kind: String,
+    pub ssid: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct NetworkManager {
     bus: Bus,
+}
+
+fn lock(props: &Props) -> Lock {
+    let flags = number::<u32>(props, "Flags").unwrap_or(0);
+    let wpa = number::<u32>(props, "WpaFlags").unwrap_or(0);
+    let rsn = number::<u32>(props, "RsnFlags").unwrap_or(0);
+    let both = wpa | rsn;
+    if both & ENTERPRISE != 0 {
+        Lock::Enterprise
+    } else if both & PSK != 0 {
+        Lock::Password
+    } else if both & SAE != 0 {
+        Lock::Wpa3
+    } else if both & OWE != 0 || (both == 0 && flags & PRIVACY == 0) {
+        Lock::Open
+    } else {
+        Lock::Old
+    }
 }
 
 impl NetworkManager {
@@ -101,9 +158,105 @@ impl NetworkManager {
         Ok(found)
     }
 
+    pub fn networks(&self, device: &Device) -> io::Result<Vec<Network>> {
+        let points: Vec<OwnedObjectPath> =
+            self.bus
+                .call(SERVICE, &device.path, WIRELESS, "GetAllAccessPoints", &())?;
+        let current: Option<OwnedObjectPath> = self
+            .bus
+            .property(SERVICE, &device.path, WIRELESS, "ActiveAccessPoint")
+            .ok();
+        let mut found: Vec<Network> = Vec::new();
+        for point in points {
+            let Ok(props) = self.bus.properties(SERVICE, point.as_str(), POINT) else {
+                continue;
+            };
+            let ssid = props
+                .get("Ssid")
+                .and_then(|value| value.try_clone().ok())
+                .and_then(|value| Vec::<u8>::try_from(value).ok())
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_default();
+            if ssid.is_empty() {
+                continue;
+            }
+            let network = Network {
+                path: point.as_str().to_string(),
+                ssid,
+                strength: number::<u8>(&props, "Strength").unwrap_or(0),
+                lock: lock(&props),
+                frequency: number::<u32>(&props, "Frequency").unwrap_or(0),
+                active: current.as_ref() == Some(&point),
+            };
+            match found.iter_mut().find(|seen| seen.ssid == network.ssid) {
+                Some(seen) => {
+                    if network.active || (!seen.active && network.strength > seen.strength) {
+                        *seen = network;
+                    }
+                }
+                None => found.push(network),
+            }
+        }
+        found.sort_by(|a, b| {
+            b.active
+                .cmp(&a.active)
+                .then(b.strength.cmp(&a.strength))
+                .then(a.ssid.cmp(&b.ssid))
+        });
+        Ok(found)
+    }
+
+    pub fn scan(&self, device: &Device) -> io::Result<()> {
+        let options: HashMap<&str, Value> = HashMap::new();
+        self.bus
+            .call(SERVICE, &device.path, WIRELESS, "RequestScan", &(options,))
+    }
+
+    pub fn saved(&self) -> io::Result<Vec<Saved>> {
+        let paths: Vec<OwnedObjectPath> =
+            self.bus
+                .call(SERVICE, SETTINGS_PATH, SETTINGS, "ListConnections", &())?;
+        let mut found = Vec::new();
+        for saved in paths {
+            let Ok(settings) = self
+                .bus
+                .call::<_, HashMap<String, HashMap<String, OwnedValue>>>(
+                    SERVICE,
+                    saved.as_str(),
+                    SAVED,
+                    "GetSettings",
+                    &(),
+                )
+            else {
+                continue;
+            };
+            let empty = HashMap::new();
+            let connection = settings.get("connection").unwrap_or(&empty);
+            let ssid = settings
+                .get("802-11-wireless")
+                .and_then(|wireless| wireless.get("ssid"))
+                .and_then(|value| value.try_clone().ok())
+                .and_then(|value| Vec::<u8>::try_from(value).ok())
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_default();
+            found.push(Saved {
+                path: saved.as_str().to_string(),
+                id: text(connection, "id"),
+                uuid: text(connection, "uuid"),
+                kind: text(connection, "type"),
+                ssid,
+            });
+        }
+        Ok(found)
+    }
+
     pub fn disconnect(&self, device: &Device) -> io::Result<()> {
         self.bus
             .call(SERVICE, &device.path, DEVICE, "Disconnect", &())
+    }
+
+    pub fn forget(&self, saved: &Saved) -> io::Result<()> {
+        self.bus.call(SERVICE, &saved.path, SAVED, "Delete", &())
     }
 
     pub fn watch(&self) -> io::Result<Watch> {
