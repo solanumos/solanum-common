@@ -166,6 +166,12 @@ fn signal(message: Message) -> Option<Signal> {
     })
 }
 
+pub(crate) fn rule(text: &str) -> io::Result<MatchRule<'static>> {
+    MatchRule::try_from(text)
+        .map(|rule| rule.to_owned())
+        .map_err(failed)
+}
+
 impl Bus {
     fn open(which: Which, limit: Duration) -> io::Result<Bus> {
         let connection = within(limit, async {

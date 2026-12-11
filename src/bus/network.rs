@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 use std::io;
+use std::time::{Duration, Instant};
 
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 
-use super::{Bus, Props, Watch, number, object, text};
+use super::{Bus, Props, Watch, number, object, rule, text, unreadable};
 
 const SERVICE: &str = "org.freedesktop.NetworkManager";
 const PATH: &str = "/org/freedesktop/NetworkManager";
@@ -21,6 +22,11 @@ const ENTERPRISE: u32 = 0x200;
 const SAE: u32 = 0x400;
 const OWE: u32 = 0x800;
 const ACTIVATED: u32 = 100;
+const JOINED: u32 = 2;
+const LEFT: u32 = 4;
+const NO_SECRETS: u32 = 9;
+const LOGIN_FAILED: u32 = 10;
+const JOINING: Duration = Duration::from_secs(90);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -78,9 +84,19 @@ pub struct Saved {
     pub ssid: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Joined {
+    pub saved: String,
+    pub active: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct NetworkManager {
     bus: Bus,
+}
+
+fn path(text: &str) -> io::Result<ObjectPath<'_>> {
+    ObjectPath::try_from(text).map_err(|error| unreadable(format!("{text}: {error}")))
 }
 
 fn lock(props: &Props) -> Lock {
@@ -248,6 +264,96 @@ impl NetworkManager {
             });
         }
         Ok(found)
+    }
+
+    pub fn connect(&self, saved: &Saved, device: &Device) -> io::Result<()> {
+        let _: OwnedObjectPath = self.bus.call(
+            SERVICE,
+            PATH,
+            MANAGER,
+            "ActivateConnection",
+            &(path(&saved.path)?, path(&device.path)?, path("/")?),
+        )?;
+        Ok(())
+    }
+
+    pub fn join(
+        &self,
+        device: &Device,
+        network: &Network,
+        password: Option<&str>,
+    ) -> io::Result<Joined> {
+        let mut settings: HashMap<&str, HashMap<&str, Value>> = HashMap::new();
+        let management = match network.lock {
+            Lock::Open => None,
+            Lock::Password => Some("wpa-psk"),
+            Lock::Wpa3 => Some("sae"),
+            Lock::Enterprise | Lock::Old => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!("{} needs more than a password", network.ssid),
+                ));
+            }
+        };
+        if let Some(management) = management {
+            let password = password.filter(|text| !text.is_empty()).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{} needs a password", network.ssid),
+                )
+            })?;
+            let mut security = HashMap::new();
+            security.insert("key-mgmt", Value::from(management));
+            security.insert("psk", Value::from(password));
+            settings.insert("802-11-wireless-security", security);
+        }
+        let mut watch = self.bus.watch_rules(&[rule(&format!(
+            "type='signal',sender='{SERVICE}',interface='{ACTIVE}',member='StateChanged'"
+        ))?])?;
+        let (saved, active): (OwnedObjectPath, OwnedObjectPath) = self.bus.call(
+            SERVICE,
+            PATH,
+            MANAGER,
+            "AddAndActivateConnection",
+            &(settings, path(&device.path)?, path(&network.path)?),
+        )?;
+        let joined = Joined {
+            saved: saved.as_str().to_string(),
+            active: active.as_str().to_string(),
+        };
+        let mut state: u32 = self
+            .bus
+            .property(SERVICE, &joined.active, ACTIVE, "State")
+            .unwrap_or(0);
+        let mut reason = 0;
+        let end = Instant::now() + JOINING.max(self.bus.limit());
+        while state != JOINED && state != LEFT {
+            let left = end.saturating_duration_since(Instant::now());
+            let Some(signal) = watch.wait(left)? else {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("{} didn't answer in time", network.ssid),
+                ));
+            };
+            if signal.path == joined.active {
+                (state, reason) = signal.message.body().deserialize().map_err(unreadable)?;
+            }
+        }
+        if state == JOINED {
+            return Ok(joined);
+        }
+        if reason == NO_SECRETS || reason == LOGIN_FAILED {
+            self.bus
+                .call::<_, ()>(SERVICE, &joined.saved, SAVED, "Delete", &())?;
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "The password for {} is wrong, so the network wasn't saved",
+                    network.ssid
+                ),
+            ));
+        }
+        Err(io::Error::other(format!("Couldn't join {}", network.ssid)))
     }
 
     pub fn disconnect(&self, device: &Device) -> io::Result<()> {
