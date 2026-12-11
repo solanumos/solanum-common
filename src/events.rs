@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::VecDeque;
+use std::error::Error;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -10,6 +11,8 @@ use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 
 use serde_json::{Map, Value};
+
+use crate::words::t;
 
 const LINE: usize = 64 * 1024;
 
@@ -49,6 +52,15 @@ pub struct Event {
 pub enum Answer {
     Given(String),
     Stopped,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ending {
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+    pub timed_out: bool,
+    pub stopped: bool,
+    pub errors: String,
 }
 
 #[derive(Default)]
@@ -225,6 +237,31 @@ impl Answer {
         }
     }
 }
+
+impl Ending {
+    pub fn ok(&self) -> bool {
+        self.code == Some(0) && !self.timed_out
+    }
+}
+
+impl fmt::Display for Ending {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        let said = if self.timed_out {
+            t("It took longer than its time limit", &[])
+        } else if self.stopped {
+            t("It was stopped", &[])
+        } else if let Some(code) = self.code {
+            t("It ended with code %d", &[&code])
+        } else if let Some(signal) = self.signal {
+            t("It was ended by signal %d", &[&signal])
+        } else {
+            t("It ended without saying how", &[])
+        };
+        formatter.write_str(&said)
+    }
+}
+
+impl Error for Ending {}
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
