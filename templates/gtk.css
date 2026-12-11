@@ -548,6 +548,10 @@ list.rows > label.heading {
   padding: 16px 16px 4px;
 }
 
+box.sections > box > label.heading {
+  padding: 0 16px;
+}
+
 box.content > label.title {
   margin: 24px 32px 4px;
 }
