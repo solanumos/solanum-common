@@ -78,7 +78,7 @@ fn take<R: Read>(pipe: &mut Option<R>, data: &mut Vec<u8>, most: usize) -> bool 
         match reader.read(&mut buffer) {
             Ok(0) => *pipe = None,
             Ok(count) => {
-                let room = (most + 1).saturating_sub(data.len());
+                let room = most.saturating_add(1).saturating_sub(data.len());
                 data.extend_from_slice(&buffer[..count.min(room)]);
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -93,7 +93,7 @@ fn take<R: Read>(pipe: &mut Option<R>, data: &mut Vec<u8>, most: usize) -> bool 
     false
 }
 
-fn wait(fds: &[(RawFd, libc::c_short)], timeout: Duration) {
+fn wait(fds: &[(RawFd, libc::c_short)], timeout: Option<Duration>) {
     let mut polled: Vec<libc::pollfd> = fds
         .iter()
         .map(|&(fd, events)| libc::pollfd {
@@ -102,7 +102,9 @@ fn wait(fds: &[(RawFd, libc::c_short)], timeout: Duration) {
             revents: 0,
         })
         .collect();
-    let millis = timeout.as_micros().div_ceil(1000).min(i32::MAX as u128) as libc::c_int;
+    let millis = timeout.map_or(-1, |timeout| {
+        timeout.as_micros().div_ceil(1000).min(i32::MAX as u128) as libc::c_int
+    });
     unsafe {
         libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, millis);
     }
@@ -188,7 +190,7 @@ impl Limit {
         let input = self.input.as_deref().unwrap_or_default();
         let mut fed = 0;
         let mut output = Output::default();
-        let deadline = Instant::now() + self.time;
+        let deadline = Instant::now().checked_add(self.time);
         let mut ended: Option<Instant> = None;
         let mut killed = false;
         let mut gone: Option<Instant> = None;
@@ -205,28 +207,28 @@ impl Limit {
                     if now >= last {
                         break;
                     }
-                    last
+                    Some(last)
                 }
                 (Some(at), None) if now >= at + DRAIN => {
                     group(pid, libc::SIGTERM);
                     ended = Some(now);
-                    now + GRACE
+                    Some(now + GRACE)
                 }
-                (Some(at), None) => at + DRAIN,
-                (None, None) if now >= deadline => {
+                (Some(at), None) => Some(at + DRAIN),
+                (None, None) if deadline.is_some_and(|deadline| now >= deadline) => {
                     output.timed_out = true;
                     group(pid, libc::SIGTERM);
                     ended = Some(now);
-                    now + GRACE
+                    Some(now + GRACE)
                 }
                 (None, None) => deadline,
                 (None, Some(at)) if !killed && now >= at + GRACE => {
                     group(pid, libc::SIGKILL);
                     killed = true;
-                    now + TICK
+                    Some(now + TICK)
                 }
-                (None, Some(at)) if !killed => at + GRACE,
-                (None, Some(_)) => now + TICK,
+                (None, Some(at)) if !killed => Some(at + GRACE),
+                (None, Some(_)) => Some(now + TICK),
             };
             let mut watched: Vec<(RawFd, libc::c_short)> = Vec::new();
             for pipe in [
@@ -244,9 +246,9 @@ impl Limit {
             if let (Some(fd), None) = (&waiter, gone) {
                 watched.push((fd.as_raw_fd(), libc::POLLIN));
             }
-            let mut timeout = until.saturating_duration_since(now);
+            let mut timeout = until.map(|until| until.saturating_duration_since(now));
             if waiter.is_none() {
-                timeout = timeout.min(TICK);
+                timeout = Some(timeout.map_or(TICK, |timeout| timeout.min(TICK)));
             }
             wait(&watched, timeout);
             let over = take(&mut stdout, &mut output.stdout, self.most);
