@@ -1,12 +1,15 @@
 use std::cell::RefCell;
 
 use gtk::prelude::*;
+use gtk::{gio, glib};
 use gtk4 as gtk;
 
 use super::{Control, Row};
-use crate::look::{Hint, caption};
+use crate::look::{Hint, Weakly, caption};
+use crate::words::t;
 
 struct Arrange {
+    row: glib::WeakRef<Row>,
     lines: Vec<(String, gtk::Box)>,
     names: Vec<(String, String)>,
     parts: RefCell<Vec<Vec<String>>>,
@@ -30,6 +33,19 @@ fn split(value: &str, count: usize) -> (Vec<Vec<String>>, String) {
     )
 }
 
+fn named(widget: &gtk::Widget) {
+    for child in std::iter::successors(widget.first_child(), |child| child.next_sibling()) {
+        if child.accessible_role() == gtk::AccessibleRole::MenuItem
+            && child.find_property("text").is_some()
+        {
+            let text: Option<String> = child.property("text");
+            child.reset_relation(gtk::AccessibleRelation::LabelledBy);
+            child.update_property(&[gtk::accessible::Property::Label(&text.unwrap_or_default())]);
+        }
+        named(&child);
+    }
+}
+
 impl Arrange {
     fn label(&self, name: &str) -> String {
         let found = self.names.iter().find(|(each, _)| each == name);
@@ -42,9 +58,18 @@ impl Arrange {
         lines.join("|") + &self.rest.borrow()
     }
 
+    fn save(&self, next: Vec<Vec<String>>) {
+        self.parts.replace(next);
+        self.chips();
+        if let Some(row) = self.row.upgrade() {
+            row.report(self.value());
+        }
+    }
+
     fn chips(&self) {
         let parts = self.parts.borrow();
-        for ((_, strip), names) in self.lines.iter().zip(parts.iter()) {
+        let placed = parts.concat();
+        for (line, ((_, strip), names)) in self.lines.iter().zip(parts.iter()).enumerate() {
             while let Some(child) = strip.first_child() {
                 strip.remove(&child);
             }
@@ -56,6 +81,41 @@ impl Arrange {
                 chip.add_css_class("name");
                 strip.append(&chip);
             }
+            strip.append(&self.adder(line, &placed));
+        }
+    }
+
+    fn adder(&self, line: usize, placed: &[String]) -> gtk::MenuButton {
+        let menu = gio::Menu::new();
+        for (name, label) in self.names.iter().filter(|(name, _)| !placed.contains(name)) {
+            let item = gio::MenuItem::new(Some(label), None);
+            let target = (line as u32, name.as_str()).to_variant();
+            item.set_action_and_target_value(Some("arrange.add"), Some(&target));
+            menu.append_item(&item);
+        }
+        let adder = gtk::MenuButton::builder()
+            .label(t("Add", &[]))
+            .menu_model(&menu)
+            .sensitive(menu.n_items() > 0)
+            .focusable(false)
+            .build();
+        adder.add_css_class("add");
+        if let (Some(row), Some(popover)) = (self.row.upgrade(), adder.popover()) {
+            popover.connect_map(|popover| named(popover.upcast_ref()));
+            row.hold(&popover);
+        }
+        adder
+    }
+
+    fn add(&self, line: usize, name: &str) {
+        let mut next = self.parts.borrow().clone();
+        let Some(names) = next.get_mut(line) else {
+            return;
+        };
+        names.push(name.to_string());
+        self.save(next);
+        if let Some(row) = self.row.upgrade() {
+            row.grab_focus();
         }
     }
 }
@@ -96,6 +156,7 @@ impl Row {
             .collect();
         let (parts, rest) = split(value, lines.len());
         let arrange = Arrange {
+            row: glib::WeakRef::new(),
             lines,
             names: names
                 .iter()
@@ -106,7 +167,24 @@ impl Row {
         };
         let row = Row::build(label, "arrange", arrange.value(), arrange, &[]);
         row.below(&below);
-        row.with(|arrange: &Arrange| arrange.chips());
+        let add = gio::SimpleAction::new("add", Some(&<(u32, String)>::static_variant_type()));
+        let weak = row.downgrade();
+        add.connect_activate(move |_, target| {
+            let Some((line, name)) = target.and_then(|target| target.get::<(u32, String)>()) else {
+                return;
+            };
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                weak.with(|row| row.with(|arrange: &Arrange| arrange.add(line as usize, &name)));
+            });
+        });
+        let actions = gio::SimpleActionGroup::new();
+        actions.add_action(&add);
+        row.insert_action_group("arrange", Some(&actions));
+        row.with(|arrange: &Arrange| {
+            arrange.row.set(Some(&row));
+            arrange.chips();
+        });
         row
     }
 }
