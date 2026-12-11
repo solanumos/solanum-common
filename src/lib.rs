@@ -4,6 +4,7 @@ pub mod bus;
 pub mod config;
 pub mod events;
 pub mod fs;
+pub mod lock;
 pub mod log;
 #[cfg(feature = "gtk")]
 pub mod look;
