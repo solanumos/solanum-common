@@ -1,3 +1,4 @@
+use std::ffi::CStr;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -5,6 +6,7 @@ use crate::run::{Limit, Output};
 use crate::words::t;
 
 const SIMULATING: u64 = 120;
+const ASKING: u64 = 20;
 const MOST: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +49,16 @@ fn package(name: &str) -> bool {
 
 fn deb(name: &str) -> bool {
     name.starts_with('/') && name.ends_with(".deb") && !name.split('/').any(|part| part == "..")
+}
+
+fn kernel() -> String {
+    let mut name: libc::utsname = unsafe { std::mem::zeroed() };
+    if unsafe { libc::uname(&mut name) } != 0 {
+        return String::new();
+    }
+    unsafe { CStr::from_ptr(name.release.as_ptr()) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 impl Default for Run {
@@ -126,6 +138,50 @@ impl Run {
     fn capture(&self, limit: Limit, program: &str, args: &[String]) -> io::Result<Output> {
         let (program, args) = self.program(program, args);
         limit.english().capture(&program, &args)
+    }
+
+    fn kept(&self, name: &str) -> bool {
+        name.starts_with("solanum")
+            || (self.here()
+                && name
+                    .strip_prefix("linux-image-")
+                    .is_some_and(|release| release == kernel()))
+    }
+
+    fn essential(&self, names: &[String]) -> io::Result<Vec<String>> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut args = vec![
+            "-W".to_string(),
+            "-f".to_string(),
+            "${Package}\t${Essential}\t${Protected}\n".to_string(),
+            "--".to_string(),
+        ];
+        args.extend(names.iter().cloned());
+        let output = self.capture(Limit::secs(ASKING), "dpkg-query", &args)?;
+        if output.timed_out || output.cut_short || !matches!(output.code, Some(0 | 1)) {
+            return Err(io::Error::other(t(
+                "dpkg-query can't say which packages the system needs",
+                &[],
+            )));
+        }
+        Ok(output
+            .text()
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split('\t');
+                let name = fields.next()?;
+                fields
+                    .any(|field| field.trim() == "yes")
+                    .then(|| name.to_string())
+            })
+            .collect())
+    }
+
+    pub fn protected(&self, name: &str) -> bool {
+        let needed = self.essential(&[name.to_string()]);
+        self.kept(name) || !needed.is_ok_and(|found| found.is_empty())
     }
 
     fn named(&self) -> bool {
@@ -225,6 +281,19 @@ impl Run {
                 _ => {}
             }
         }
+        let mut refused: Vec<String> = plan
+            .remove
+            .iter()
+            .filter(|name| self.kept(name))
+            .cloned()
+            .collect();
+        for name in self.essential(&plan.remove)? {
+            if !refused.contains(&name) {
+                refused.push(name);
+            }
+        }
+        refused.sort();
+        plan.refused = refused;
         Ok(plan)
     }
 }
