@@ -1,3 +1,4 @@
+mod arrange;
 mod choice;
 mod entry;
 mod plain;
@@ -165,6 +166,12 @@ impl Row {
         let focus = self.root().and_then(|root| root.focus());
         if focus.is_none_or(|focus| focus.is_ancestor(self)) {
             self.grab_focus();
+        }
+    }
+
+    fn below(&self, widget: &impl IsA<gtk::Widget>) {
+        if let Some(column) = self.child().and_downcast::<gtk::Box>() {
+            column.append(widget);
         }
     }
 
