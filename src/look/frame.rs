@@ -303,6 +303,7 @@ impl Frame {
                 .any(|row| row.get_visible() && row.is_child_visible());
             let shown = if searching { any } else { page.0.id == current };
             page.0.title.set_visible(searching);
+            page.0.extras.set_visible(!searching);
             page.0.section.set_visible(shown);
             lost |= !shown
                 && focus

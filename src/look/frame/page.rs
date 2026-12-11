@@ -20,6 +20,7 @@ pub(super) struct Sheet {
     pub(super) section: gtk::Box,
     pub(super) title: gtk::Label,
     pub(super) list: gtk::ListBox,
+    pub(super) extras: gtk::Box,
     frame: Weak,
 }
 
@@ -50,9 +51,11 @@ impl Page {
                     .downcast_ref::<Row>()
                     .is_none_or(|row| row.matches(&words, &page_name))
         });
+        let extras = gtk::Box::new(gtk::Orientation::Vertical, 16);
         let section = gtk::Box::new(gtk::Orientation::Vertical, 8);
         section.append(&title);
         section.append(&list);
+        section.append(&extras);
         Page(Rc::new(Sheet {
             id: id.to_string(),
             label: label.to_string(),
@@ -62,6 +65,7 @@ impl Page {
             section,
             title,
             list,
+            extras,
             frame,
         }))
     }
@@ -73,6 +77,10 @@ impl Page {
     pub fn add(&self, row: &Row) {
         self.0.list.append(row);
         self.0.frame.with(|frame| frame.refresh());
+    }
+
+    pub fn append(&self, widget: &impl IsA<gtk::Widget>) {
+        self.0.extras.append(widget);
     }
 
     pub(super) fn rows(&self) -> Vec<Row> {
