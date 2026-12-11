@@ -160,8 +160,7 @@ impl Frame {
 
     fn wire(&self) {
         let kept = self.inner.clone();
-        self.root
-            .connect_destroy(move |_| kept.pages.borrow_mut().clear());
+        self.root.connect_destroy(move |_| kept.end());
         let inner = &self.inner;
         let frame = self.weak();
         inner.sidebar.connect_row_selected(move |_, entry| {
@@ -374,5 +373,14 @@ impl Frame {
         if lost {
             self.enter_rows();
         }
+    }
+}
+
+impl Inner {
+    fn end(&self) {
+        for page in self.pages.take() {
+            page.end();
+        }
+        self.picked.take();
     }
 }

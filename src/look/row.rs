@@ -308,4 +308,9 @@ impl Row {
     pub(super) fn set_heading(&self, heading: Option<Rc<str>>) {
         self.state().heading.replace(heading);
     }
+
+    pub(super) fn release(&self) {
+        let state = self.state();
+        state.changed.take();
+    }
 }

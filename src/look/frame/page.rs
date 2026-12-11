@@ -136,12 +136,24 @@ impl Page {
     }
 
     pub fn clear(&self) {
+        self.wipe();
+        self.0.frame.with(|frame| frame.refresh());
+    }
+
+    fn wipe(&self) {
+        for row in self.rows() {
+            row.release();
+        }
         self.0.list.remove_all();
         while let Some(child) = self.0.extras.first_child() {
             self.0.extras.remove(&child);
         }
         self.0.next.take();
-        self.0.frame.with(|frame| frame.refresh());
+    }
+
+    pub(super) fn end(&self) {
+        self.wipe();
+        self.0.later.take();
     }
 
     pub fn later(&self, words: &[&str], build: impl FnOnce(&Page) + 'static) {

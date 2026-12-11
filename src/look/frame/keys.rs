@@ -197,6 +197,8 @@ impl Frame {
         if let Some(window) = self.root.root().and_downcast::<gtk::Window>() {
             let frame = self.weak();
             window.connect_focus_widget_notify(move |_| frame.with(|frame| frame.retell()));
+            let frame = self.weak();
+            window.connect_unrealize(move |_| frame.with(|frame| frame.inner.end()));
         }
         let frame = self.weak();
         glib::idle_add_local_once(move || {
