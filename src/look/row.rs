@@ -1,6 +1,7 @@
 mod plain;
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+use std::rc::Rc;
 
 use gtk::glib;
 use gtk::prelude::*;
@@ -8,6 +9,11 @@ use gtk::subclass::prelude::*;
 use gtk4 as gtk;
 
 use super::caption;
+use crate::log;
+
+trait Control {
+    fn set(&self, value: &str) -> Option<String>;
+}
 
 mod imp {
     use super::*;
@@ -37,12 +43,20 @@ glib::wrapper! {
 }
 
 struct State {
+    control: Rc<dyn Control>,
     name: gtk::Label,
     help: gtk::Label,
+    value: RefCell<String>,
 }
 
 impl Row {
-    fn build(label: &str, class: &str, widgets: &[&gtk::Widget]) -> Row {
+    fn build<C: Control + 'static>(
+        label: &str,
+        class: &str,
+        value: String,
+        control: C,
+        widgets: &[&gtk::Widget],
+    ) -> Row {
         let row: Row = glib::Object::new();
         row.add_css_class(class);
         row.update_property(&[gtk::accessible::Property::Label(label)]);
@@ -65,7 +79,12 @@ impl Row {
         let column = gtk::Box::new(gtk::Orientation::Vertical, 16);
         column.append(&line);
         row.set_child(Some(&column));
-        let state = State { name, help };
+        let state = State {
+            control: Rc::new(control),
+            name,
+            help,
+            value: RefCell::new(value),
+        };
         let _ = row.imp().state.set(state);
         row
     }
@@ -86,5 +105,23 @@ impl Row {
 
     pub fn label(&self) -> String {
         self.state().name.text().to_string()
+    }
+
+    pub fn value(&self) -> String {
+        self.state().value.borrow().clone()
+    }
+
+    pub fn set(&self, value: &str) {
+        let stored = self.state().control.set(value);
+        match stored {
+            Some(stored) => {
+                self.state().value.replace(stored);
+            }
+            None => log::warn(format_args!(
+                "{} keeps {:?}: that isn't a value it takes",
+                self.label(),
+                self.value()
+            )),
+        }
     }
 }
