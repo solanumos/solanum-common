@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Once, OnceLock};
 use std::time::Duration;
 
-use crossterm::event::{self, Event as Input, KeyCode, KeyEvent, KeyEventKind};
+use crossterm::event::{self, Event as Input, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{cursor, execute};
 use ratatui::Terminal;
@@ -16,6 +16,7 @@ use ratatui::widgets::Paragraph;
 use crate::events;
 use crate::words::t;
 
+const JUMP: usize = 10;
 const LEAVE: &[u8] = b"\x1b[?1049l\x1b[?25h";
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -29,6 +30,32 @@ pub fn usable() -> bool {
     io::stdin().is_terminal()
         && io::stdout().is_terminal()
         && env::var("TERM").is_ok_and(|term| !term.is_empty() && term != "dumb")
+}
+
+fn typed(key: &KeyEvent) -> Option<char> {
+    match key.code {
+        KeyCode::Char(letter)
+            if !letter.is_control()
+                && !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            Some(letter)
+        }
+        _ => None,
+    }
+}
+
+fn control(key: &KeyEvent, letter: char) -> bool {
+    key.code == KeyCode::Char(letter) && key.modifiers.contains(KeyModifiers::CONTROL)
+}
+
+fn found(text: &str, filter: &str) -> bool {
+    let text = text.to_lowercase();
+    filter
+        .to_lowercase()
+        .split_whitespace()
+        .all(|word| text.contains(word))
 }
 
 fn cut(text: &str, room: usize) -> String {
@@ -71,6 +98,10 @@ fn dim(text: impl Into<String>) -> Span<'static> {
 
 fn bold(text: impl Into<String>) -> Span<'static> {
     Span::styled(text.into(), Style::new().add_modifier(Modifier::BOLD))
+}
+
+fn inverted(text: impl Into<String>) -> Span<'static> {
+    Span::styled(text.into(), Style::new().add_modifier(Modifier::REVERSED))
 }
 
 fn hints(pairs: &[String]) -> Line<'static> {
@@ -161,6 +192,97 @@ impl Screen {
             Input::Key(key) if key.kind != KeyEventKind::Release => Ok(Some(key)),
             _ => Ok(None),
         }
+    }
+
+    pub fn choose(
+        &mut self,
+        title: &str,
+        lines: &[&str],
+        items: &[&str],
+    ) -> io::Result<Option<String>> {
+        let back = t("Go back", &[]);
+        let mut filter = String::new();
+        let mut cursor = 0usize;
+        let mut top = 0usize;
+        loop {
+            let mut all = vec![back.as_str()];
+            all.extend(items.iter().copied().filter(|item| found(item, &filter)));
+            cursor = cursor.min(all.len() - 1);
+            let keys = vec![
+                format!("{} {}", "Up Down", t("move", &[])),
+                format!("Enter {}", t("picks", &[])),
+                t("Type to search", &[]),
+                if filter.is_empty() {
+                    format!("Esc {}", t("goes back", &[]))
+                } else {
+                    format!("Esc {}", t("clears the search", &[]))
+                },
+            ];
+            self.paint(|area| {
+                let width = area.width as usize;
+                let height = area.height as usize;
+                let mut head = vec![bold(cut(title, width))];
+                if !filter.is_empty() {
+                    head.push(dim(format!("  ·  {} {filter}", t("Search:", &[]))));
+                }
+                let mut shown = vec![Line::from(head), Line::default()];
+                for line in lines {
+                    shown.extend(wrapped(line, width).into_iter().map(Line::from));
+                }
+                if !lines.is_empty() {
+                    shown.push(Line::default());
+                }
+                shown.truncate(height.saturating_sub(1 + all.len().min(3)).max(1));
+                let room = height.saturating_sub(shown.len() + 1).max(1);
+                top = top.min(cursor).max((cursor + 1).saturating_sub(room));
+                for (at, item) in all.iter().enumerate().skip(top).take(room) {
+                    let item = cut(item, width.saturating_sub(3));
+                    shown.push(if at == cursor {
+                        Line::from(vec![Span::raw(">"), inverted(format!(" {item} "))])
+                    } else {
+                        Line::from(format!("  {item}"))
+                    });
+                }
+                shown.truncate(height.saturating_sub(1));
+                shown.extend((shown.len()..height.saturating_sub(1)).map(|_| Line::default()));
+                shown.push(hints(&keys));
+                shown
+            })?;
+            let Some(key) = self.key(None)? else {
+                continue;
+            };
+            match key.code {
+                KeyCode::Up | KeyCode::BackTab => cursor = cursor.saturating_sub(1),
+                KeyCode::Down | KeyCode::Tab => cursor = (cursor + 1).min(all.len() - 1),
+                KeyCode::PageUp => cursor = cursor.saturating_sub(JUMP),
+                KeyCode::PageDown => cursor = (cursor + JUMP).min(all.len() - 1),
+                KeyCode::Home => cursor = 0,
+                KeyCode::End => cursor = all.len() - 1,
+                KeyCode::Esc if !filter.is_empty() => {
+                    filter.clear();
+                    cursor = 0;
+                }
+                KeyCode::Esc => return Ok(None),
+                _ if control(&key, 'c') => return Ok(None),
+                KeyCode::Backspace if !filter.is_empty() => {
+                    filter.pop();
+                    cursor = 0;
+                }
+                KeyCode::Enter if cursor == 0 => return Ok(None),
+                KeyCode::Enter => return Ok(Some(all[cursor].to_string())),
+                _ => {
+                    if let Some(letter) = typed(&key) {
+                        filter.push(letter);
+                        let left = items.iter().filter(|item| found(item, &filter)).count();
+                        cursor = usize::from(left > 0);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn confirm(&mut self, title: &str, lines: &[&str], yes: &str) -> io::Result<bool> {
+        Ok(self.choose(title, lines, &[yes])?.as_deref() == Some(yes))
     }
 
     pub fn view(&mut self, title: &str, lines: &[String]) -> io::Result<()> {
