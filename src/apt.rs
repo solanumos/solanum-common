@@ -91,6 +91,10 @@ fn kernel() -> String {
         .into_owned()
 }
 
+fn listed(names: &[String]) -> String {
+    names.join(", ")
+}
+
 fn ending(code: i32) -> Ending {
     Ending {
         code: Some(code),
@@ -375,6 +379,32 @@ impl Run {
         Ok(plan)
     }
 
+    fn starting(&self) -> String {
+        let names = listed(&self.names);
+        match self.action {
+            Action::Update => t("Refreshing the list of packages", &[]),
+            Action::Install => t("Installing %s", &[&names]),
+            Action::Reinstall => t("Reinstalling %s", &[&names]),
+            Action::Remove => t("Removing %s", &[&names]),
+            Action::Upgrade => t("Updating every package", &[]),
+            Action::Autoremove => t("Removing packages nothing needs", &[]),
+            Action::Clean => t("Emptying apt's cache", &[]),
+        }
+    }
+
+    fn finished(&self) -> String {
+        let names = listed(&self.names);
+        match self.action {
+            Action::Update => t("The list of packages is fresh", &[]),
+            Action::Install => t("%s is installed", &[&names]),
+            Action::Reinstall => t("%s is reinstalled", &[&names]),
+            Action::Remove => t("%s is removed", &[&names]),
+            Action::Upgrade => t("Every package is up to date", &[]),
+            Action::Autoremove => t("Packages nothing needs are removed", &[]),
+            Action::Clean => t("apt's cache is empty", &[]),
+        }
+    }
+
     pub fn run(
         self,
         mut each: impl FnMut(Event),
@@ -389,10 +419,13 @@ impl Run {
             each(Event::new(Kind::Skip, &t("Stopped, nothing changed", &[])));
             return Err(self::stopped());
         }
+        each(Event::new(Kind::Busy, &self.starting()));
         let ending = self.apt(each, &stopped);
         if !ending.ok() {
             return Err(ending);
         }
+        each(Event::progress(&self.finished(), 100, 100));
+        each(Event::new(Kind::Ok, &self.finished()));
         Ok(())
     }
 
