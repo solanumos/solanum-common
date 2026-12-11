@@ -110,7 +110,7 @@ impl Page {
 
     pub fn add(&self, row: &Row) {
         row.set_header(gtk::Widget::NONE);
-        row.set_heading(self.0.next.borrow().clone());
+        row.place(self.downgrade(), self.0.next.borrow().clone());
         self.0.list.append(row);
         self.0.frame.with(|frame| frame.refresh());
     }
@@ -129,6 +129,7 @@ impl Page {
                 .with(|frame| frame.step(row, 1) || frame.step(row, -1));
         }
         self.0.list.remove(row);
+        row.place(WeakPage::default(), None);
         self.0.frame.with(|frame| frame.refresh());
     }
 

@@ -14,6 +14,7 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 
+use super::frame::{Page, WeakPage};
 use super::marks::{Mark, told};
 use super::{Heard, Hint, Weakly, caption};
 use crate::log;
@@ -80,6 +81,7 @@ struct State {
     changed: RefCell<Option<Heard>>,
     words: RefCell<String>,
     heading: RefCell<Option<Rc<str>>>,
+    page: RefCell<WeakPage>,
     quiet: Cell<bool>,
 }
 
@@ -130,6 +132,7 @@ impl Row {
             changed: RefCell::default(),
             words: RefCell::new(label.to_lowercase()),
             heading: RefCell::default(),
+            page: RefCell::default(),
             quiet: Cell::new(false),
         };
         let _ = row.imp().state.set(state);
@@ -203,6 +206,10 @@ impl Row {
     pub fn on_change(self, changed: impl Fn(&str) + 'static) -> Row {
         self.state().changed.replace(Some(Rc::new(changed)));
         self
+    }
+
+    pub fn page(&self) -> Option<Page> {
+        self.state().page.borrow().upgrade()
     }
 
     pub fn label(&self) -> String {
@@ -305,12 +312,14 @@ impl Row {
         self.state().heading.borrow().clone()
     }
 
-    pub(super) fn set_heading(&self, heading: Option<Rc<str>>) {
+    pub(super) fn place(&self, page: WeakPage, heading: Option<Rc<str>>) {
+        self.state().page.replace(page);
         self.state().heading.replace(heading);
     }
 
     pub(super) fn release(&self) {
         let state = self.state();
         state.changed.take();
+        state.page.take();
     }
 }
