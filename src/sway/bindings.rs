@@ -198,7 +198,6 @@ fn matching(pattern: &[u8], directory: &[u8]) -> Vec<Vec<u8>> {
             found.push(name);
         }
     }
-    found.reverse();
     found
 }
 
@@ -343,7 +342,9 @@ impl Expansion {
             full.extend_from_slice(&pattern);
             pattern = full;
         }
-        for found in glob(&pattern) {
+        let mut found = glob(&pattern);
+        found.sort();
+        for found in found {
             let real = canonical(&found).ok_or(Stop)?;
             let plain = std::fs::metadata(path(&real)).is_ok_and(|info| info.is_file());
             if plain && readable(&real) && self.seen.insert(real) {
