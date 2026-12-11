@@ -7,11 +7,15 @@ use ::log::{Level, LevelFilter, Log, Metadata, Record};
 use systemd_journal_logger::JournalLog;
 
 const JOURNAL: &str = "/run/systemd/journal/socket";
-const SECRETS: [&str; 4] = [
-    "wifi-sec.psk",
-    "802-11-wireless-security.psk",
-    "wpa-psk",
-    "psk=",
+const SECRETS: [&str; 8] = [
+    "psk",
+    "password",
+    "passphrase",
+    "secret",
+    "wep-key",
+    "private-key",
+    "privatekey",
+    "preshared",
 ];
 const MODHEX: &[u8] = b"cbdefghijklnrtuv";
 const HIDDEN: &str = "(hidden)";
@@ -164,22 +168,24 @@ fn hide_keys(text: &str) -> String {
 
 fn hide_secrets(text: &str) -> String {
     let mut hidden = String::with_capacity(text.len());
-    let mut rest = text;
-    loop {
+    for line in text.split_inclusive('\n') {
+        let lower = line.to_ascii_lowercase();
         let found = SECRETS
             .iter()
-            .filter_map(|secret| rest.find(secret).map(|at| (at, secret.len())))
-            .min_by_key(|&(at, _)| at);
-        let Some((at, length)) = found else {
-            hidden.push_str(rest);
-            return hidden;
+            .filter_map(|secret| lower.find(secret).map(|at| (at, at + secret.len())))
+            .min();
+        let Some((_, end)) = found else {
+            hidden.push_str(line);
+            continue;
         };
-        hidden.push_str(&rest[..at + length]);
+        hidden.push_str(&line[..end]);
         hidden.push(' ');
         hidden.push_str(HIDDEN);
-        let tail = &rest[at + length..];
-        rest = &tail[tail.find('\n').unwrap_or(tail.len())..];
+        if line.ends_with('\n') {
+            hidden.push('\n');
+        }
     }
+    hidden
 }
 
 pub fn redact(text: &str) -> String {
