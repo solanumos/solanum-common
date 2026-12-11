@@ -2,13 +2,34 @@ use std::collections::HashSet;
 use std::ffi::CStr;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use crate::run::{Limit, Output};
+use crate::events::{Ending, Event, Kind, Lines};
+use crate::privilege::{FAILED, REFUSED};
+use crate::run::{Limit, Output, Watcher};
 use crate::words::t;
 
+pub const LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
 const SIMULATING: u64 = 120;
 const ASKING: u64 = 20;
 const MOST: usize = 16 * 1024 * 1024;
+const OPTIONS: [&str; 9] = [
+    "-y",
+    "-o",
+    "Dpkg::Use-Pty=0",
+    "-o",
+    "DPkg::Lock::Timeout=600",
+    "-o",
+    "Dpkg::Options::=--force-confdef",
+    "-o",
+    "Dpkg::Options::=--force-confold",
+];
+const QUIET: [(&str, &str); 4] = [
+    ("DEBIAN_FRONTEND", "noninteractive"),
+    ("NEEDRESTART_MODE", "a"),
+    ("NEEDRESTART_SUSPEND", "1"),
+    ("APT_LISTCHANGES_FRONTEND", "none"),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
@@ -26,6 +47,7 @@ pub struct Run {
     action: Action,
     names: Vec<String>,
     root: PathBuf,
+    limit: Duration,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -34,6 +56,13 @@ pub struct Plan {
     pub upgrade: Vec<String>,
     pub remove: Vec<String>,
     pub refused: Vec<String>,
+}
+
+struct Heard<'a> {
+    lines: [Lines; 3],
+    errors: Vec<String>,
+    each: &'a mut dyn FnMut(Event),
+    stopped: &'a dyn Fn() -> bool,
 }
 
 fn package(name: &str) -> bool {
@@ -62,6 +91,20 @@ fn kernel() -> String {
         .into_owned()
 }
 
+fn ending(code: i32) -> Ending {
+    Ending {
+        code: Some(code),
+        ..Ending::default()
+    }
+}
+
+fn stopped() -> Ending {
+    Ending {
+        stopped: true,
+        ..Ending::default()
+    }
+}
+
 impl Default for Run {
     fn default() -> Run {
         Run::new()
@@ -74,6 +117,7 @@ impl Run {
             action: Action::Update,
             names: Vec::new(),
             root: PathBuf::from("/"),
+            limit: LIMIT,
         }
     }
 
@@ -109,6 +153,11 @@ impl Run {
 
     pub fn clean(self) -> Run {
         self.doing(Action::Clean, &[])
+    }
+
+    pub fn within(mut self, limit: Duration) -> Run {
+        self.limit = limit;
+        self
     }
 
     pub fn root(mut self, root: &Path) -> Run {
@@ -324,5 +373,130 @@ impl Run {
         refused.sort();
         plan.refused = refused;
         Ok(plan)
+    }
+
+    pub fn run(
+        self,
+        mut each: impl FnMut(Event),
+        stopped: impl Fn() -> bool,
+    ) -> Result<(), Ending> {
+        let each: &mut dyn FnMut(Event) = &mut each;
+        if let Err(error) = self.checked().and_then(|()| self.known()) {
+            each(Event::new(Kind::Fail, &error.to_string()));
+            return Err(ending(REFUSED));
+        }
+        if stopped() {
+            each(Event::new(Kind::Skip, &t("Stopped, nothing changed", &[])));
+            return Err(self::stopped());
+        }
+        let ending = self.apt(each, &stopped);
+        if !ending.ok() {
+            return Err(ending);
+        }
+        Ok(())
+    }
+
+    fn apt(&self, each: &mut dyn FnMut(Event), stopped: &dyn Fn() -> bool) -> Ending {
+        let mut args: Vec<String> = Vec::new();
+        args.extend(OPTIONS.iter().map(|option| option.to_string()));
+        args.extend(self.args());
+        let ending = self.follow("apt-get", &args, self.limit, each, stopped);
+        if ending.ok() {
+            return ending;
+        }
+        if ending.stopped {
+            each(Event::new(Kind::Skip, &t("Stopped, nothing changed", &[])));
+            return ending;
+        }
+        let why = ending
+            .errors
+            .lines()
+            .rev()
+            .find(|line| line.starts_with("E:"))
+            .map_or_else(
+                || ending.to_string(),
+                |line| line.trim_start_matches("E:").trim().to_string(),
+            );
+        each(Event::new(Kind::Fail, &t("apt-get failed: %s", &[&why])));
+        ending
+    }
+
+    fn follow(
+        &self,
+        program: &str,
+        args: &[String],
+        limit: Duration,
+        each: &mut dyn FnMut(Event),
+        stopped: &dyn Fn() -> bool,
+    ) -> Ending {
+        let mut runner = Limit::of(limit).english();
+        for (key, value) in QUIET {
+            runner = runner.env(key, value);
+        }
+        let (name, args) = self.program(program, args);
+        let mut command = runner.command(&name, &args);
+        let spawned = command.spawn();
+        let child = match spawned {
+            Ok(child) => child,
+            Err(error) => {
+                each(Event::new(
+                    Kind::Fail,
+                    &t("%s can't start: %s", &[&program, &error.to_string()]),
+                ));
+                return ending(FAILED);
+            }
+        };
+        let mut heard = Heard {
+            lines: Default::default(),
+            errors: Vec::new(),
+            each,
+            stopped,
+        };
+        let ended = runner.follow(child, None, &mut heard).unwrap_or_default();
+        for pipe in 0..3 {
+            let mut found = Vec::new();
+            heard.lines[pipe]
+                .end(&mut |line| found.push(String::from_utf8_lossy(line).into_owned()));
+            for line in found {
+                heard.line(&line);
+            }
+        }
+        Ending {
+            code: ended.code,
+            signal: ended.signal,
+            timed_out: ended.timed_out,
+            stopped: ended.stopped,
+            errors: heard.errors.join("\n"),
+        }
+    }
+}
+
+impl Watcher for Heard<'_> {
+    fn heard(&mut self, pipe: usize, data: &[u8]) -> bool {
+        let mut found = Vec::new();
+        self.lines[pipe.min(2)].feed(data, &mut |line| {
+            found.push(String::from_utf8_lossy(line).into_owned())
+        });
+        for line in found {
+            self.line(&line);
+        }
+        false
+    }
+
+    fn stopped(&mut self) -> bool {
+        (self.stopped)()
+    }
+}
+
+impl Heard<'_> {
+    fn line(&mut self, line: &str) {
+        let line = line.trim_end();
+        if line.is_empty() {
+            return;
+        }
+        if line.starts_with("E:") || line.starts_with("W:") {
+            self.errors.push(line.to_string());
+        }
+        (self.each)(Event::new(Kind::Log, line));
     }
 }
