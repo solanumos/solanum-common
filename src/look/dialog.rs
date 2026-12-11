@@ -21,6 +21,7 @@ fn answer(done: &Done, window: &gtk::Window, at: Option<usize>) {
 fn ask(
     parent: &impl IsA<gtk::Window>,
     text: &str,
+    field: Option<&gtk::Widget>,
     answers: &[&str],
     done: impl FnOnce(Option<usize>) + 'static,
 ) {
@@ -37,6 +38,9 @@ fn ask(
     question.set_max_width_chars(48);
     let column = gtk::Box::new(gtk::Orientation::Vertical, 16);
     column.append(&question);
+    if let Some(field) = field {
+        column.append(field);
+    }
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     buttons.set_halign(gtk::Align::End);
     let back = t("Go back", &[]);
@@ -58,8 +62,11 @@ fn ask(
     let (answered, weak) = (done.clone(), window.downgrade());
     keys.connect_key_pressed(move |_, key, _, _| {
         glib::Propagation::from(weak.with(|window| {
+            let focus = gtk::prelude::RootExt::focus(&window);
+            let typing = focus.is_some_and(|focus| focus.is::<gtk::Editable>());
             let at = match key {
                 gdk::Key::Escape => None,
+                gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter if typing => Some(0),
                 _ => return false,
             };
             answer(&answered, &window, at);
@@ -74,9 +81,12 @@ fn ask(
         glib::Propagation::Proceed
     });
     window.present();
-    if let Some(button) = buttons.first_child() {
-        button.grab_focus();
-    }
+    match field {
+        Some(field) => field.grab_focus(),
+        None => buttons
+            .first_child()
+            .is_some_and(|button| button.grab_focus()),
+    };
 }
 
 pub fn choose(
@@ -85,5 +95,42 @@ pub fn choose(
     answers: &[&str],
     answered: impl FnOnce(Option<usize>) + 'static,
 ) {
-    ask(parent, text, answers, answered);
+    ask(parent, text, None, answers, answered);
+}
+
+pub fn input(
+    parent: &impl IsA<gtk::Window>,
+    text: &str,
+    value: &str,
+    answered: impl FnOnce(Option<String>) + 'static,
+) {
+    let entry = gtk::Entry::builder().text(value).build();
+    entry.update_property(&[gtk::accessible::Property::Label(text)]);
+    let field = entry.clone();
+    let done = move |at: Option<usize>| answered(at.map(|_| field.text().to_string()));
+    ask(
+        parent,
+        text,
+        Some(entry.upcast_ref()),
+        &[&t("OK", &[])],
+        done,
+    );
+}
+
+pub fn password(
+    parent: &impl IsA<gtk::Window>,
+    text: &str,
+    answered: impl FnOnce(Option<String>) + 'static,
+) {
+    let entry = gtk::PasswordEntry::builder().show_peek_icon(true).build();
+    entry.update_property(&[gtk::accessible::Property::Label(text)]);
+    let field = entry.clone();
+    let done = move |at: Option<usize>| answered(at.map(|_| field.text().to_string()));
+    ask(
+        parent,
+        text,
+        Some(entry.upcast_ref()),
+        &[&t("OK", &[])],
+        done,
+    );
 }
