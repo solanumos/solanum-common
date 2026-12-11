@@ -3,6 +3,10 @@ use gtk::prelude::*;
 use gtk4 as gtk;
 use gtk4_layer_shell::{KeyboardMode, LayerShell};
 
+use crate::sway::Sway;
+
+const NUDGE: &str = "gaps inner current plus 0";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edge {
     Top,
@@ -83,6 +87,7 @@ pub fn layer(window: &impl IsA<gtk::Window>, kind: Layer, monitor: Option<&gdk::
     }
     window.set_keyboard_mode(keys);
     window.add_css_class(class);
+    nudge(window);
     match kind {
         Layer::Panel(edge) => {
             window.auto_exclusive_zone_enable();
@@ -118,10 +123,25 @@ pub(super) fn above(parent: &gtk::Window, window: &gtk::Window) {
         Level::Top
     });
     window.set_keyboard_mode(KeyboardMode::Exclusive);
+    nudge(window);
     let shown = parent
         .surface()
         .and_then(|surface| surface.display().monitor_at_surface(&surface));
     if let Some(monitor) = parent.monitor().or(shown) {
         window.set_monitor(&monitor);
     }
+}
+
+fn nudge(window: &gtk::Window) {
+    window.connect_realize(|window| {
+        if let Some(surface) = window.surface() {
+            surface.connect_enter_monitor(|_, _| {
+                std::thread::spawn(|| {
+                    if let Ok(mut sway) = Sway::connect() {
+                        let _ = sway.run(NUDGE);
+                    }
+                });
+            });
+        }
+    });
 }

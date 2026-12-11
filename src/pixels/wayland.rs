@@ -49,7 +49,9 @@ use smithay_client_toolkit::{
 
 use super::Canvas;
 use crate::log;
-use crate::sway::Rect;
+use crate::sway::{Rect, Sway};
+
+const NUDGE: &str = "gaps inner current plus 0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Layer {
@@ -845,9 +847,19 @@ impl<P: Program> CompositorHandler for State<P> {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlSurface,
+        surface: &WlSurface,
         _: &WlOutput,
     ) {
+        let layer = self
+            .find(surface)
+            .is_some_and(|index| matches!(self.shown[index].kind, Kind::Layer(_)));
+        if layer {
+            std::thread::spawn(|| {
+                if let Ok(mut sway) = Sway::connect() {
+                    let _ = sway.run(NUDGE);
+                }
+            });
+        }
     }
 
     fn surface_leave(
