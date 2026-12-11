@@ -2,6 +2,8 @@ mod awk;
 pub mod config;
 pub mod fs;
 pub mod log;
+#[cfg(feature = "gtk")]
+pub mod look;
 pub mod paths;
 #[cfg(feature = "pixels")]
 pub mod pixels;
