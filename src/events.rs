@@ -6,15 +6,23 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::mem::ManuallyDrop;
 use std::os::fd::FromRawFd;
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::thread;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use serde_json::{Map, Value};
 
+use crate::run::{self, Limit, Watcher};
 use crate::words::t;
 
 const LINE: usize = 64 * 1024;
+const ERRORS: usize = 16 * 1024;
+const QUEUED: usize = 1024;
+const TICK: Duration = Duration::from_millis(100);
 
 static IN: AtomicI32 = AtomicI32::new(0);
 static LISTENER: OnceLock<Listener> = OnceLock::new();
@@ -63,9 +71,23 @@ pub struct Ending {
     pub errors: String,
 }
 
+pub struct Events {
+    events: Receiver<Event>,
+    runner: Option<JoinHandle<Ending>>,
+    id: u32,
+    ending: Option<Ending>,
+}
+
 #[derive(Default)]
 pub(crate) struct Lines {
     line: Vec<u8>,
+}
+
+struct Reader {
+    lines: Lines,
+    sender: SyncSender<Event>,
+    waiting: VecDeque<Event>,
+    errors: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -413,4 +435,153 @@ pub fn ask(event: &Event) -> Answer {
 
 pub fn stopped() -> bool {
     locked(&listener().heard).stopped
+}
+
+impl Watcher for Reader {
+    fn heard(&mut self, pipe: usize, data: &[u8]) -> bool {
+        if pipe == 0 {
+            let waiting = &mut self.waiting;
+            self.lines.feed(data, &mut |line| {
+                let line = String::from_utf8_lossy(line);
+                if !line.trim().is_empty() {
+                    let event =
+                        Event::parse(&line).unwrap_or_else(|| Event::new(Kind::Log, &clean(&line)));
+                    waiting.push_back(event);
+                }
+            });
+        } else {
+            self.errors.extend_from_slice(data);
+            let extra = self.errors.len().saturating_sub(ERRORS);
+            self.errors.drain(..extra);
+        }
+        false
+    }
+
+    fn full(&mut self) -> bool {
+        while let Some(event) = self.waiting.pop_front() {
+            match self.sender.try_send(event) {
+                Ok(()) => {}
+                Err(TrySendError::Full(event)) => {
+                    self.waiting.push_front(event);
+                    return true;
+                }
+                Err(TrySendError::Disconnected(_)) => self.waiting.clear(),
+            }
+        }
+        false
+    }
+}
+
+impl Reader {
+    fn run(mut self, child: Child, limit: Duration) -> Ending {
+        let ended = Limit::of(limit).follow(child, None, &mut self);
+        let waiting = &mut self.waiting;
+        self.lines.end(&mut |line| {
+            let line = String::from_utf8_lossy(line);
+            waiting.push_back(
+                Event::parse(&line).unwrap_or_else(|| Event::new(Kind::Log, &clean(&line))),
+            );
+        });
+        for event in self.waiting.drain(..) {
+            if self.sender.send(event).is_err() {
+                break;
+            }
+        }
+        let mut errors = String::from_utf8_lossy(&self.errors).trim().to_string();
+        let ended = ended.unwrap_or_else(|error| {
+            errors = error.to_string();
+            run::Ended::default()
+        });
+        Ending {
+            code: ended.code,
+            signal: ended.signal,
+            timed_out: ended.timed_out,
+            stopped: ended.timed_out,
+            errors,
+        }
+    }
+}
+
+impl Events {
+    pub fn spawn(program: &str, args: &[&str], limit: Duration) -> io::Result<Events> {
+        let mut command = Command::new(program);
+        command.args(args).process_group(0);
+        Events::start(command, limit)
+    }
+
+    pub(crate) fn start(mut command: Command, limit: Duration) -> io::Result<Events> {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let child = command.spawn()?;
+        let id = child.id();
+        let (sender, events) = mpsc::sync_channel(QUEUED);
+        let reader = Reader {
+            lines: Lines::default(),
+            sender,
+            waiting: VecDeque::new(),
+            errors: Vec::new(),
+        };
+        let runner = thread::Builder::new()
+            .name("events-run".to_string())
+            .spawn(move || reader.run(child, limit))?;
+        Ok(Events {
+            events,
+            runner: Some(runner),
+            id,
+            ending: None,
+        })
+    }
+
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    pub fn ended(&self) -> bool {
+        self.ending.is_some()
+    }
+
+    pub fn wait(&mut self, limit: Duration) -> Option<Event> {
+        if self.ending.is_some() {
+            return None;
+        }
+        match self.events.recv_timeout(limit) {
+            Ok(event) => Some(event),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => {
+                let ending = match self.runner.take().map(JoinHandle::join) {
+                    Some(Ok(ending)) => ending,
+                    _ => Ending {
+                        errors: "the run panicked".to_string(),
+                        ..Ending::default()
+                    },
+                };
+                self.ending = Some(ending);
+                None
+            }
+        }
+    }
+
+    pub fn end(mut self) -> Ending {
+        while self.ending.is_none() {
+            self.wait(TICK);
+        }
+        self.ending.take().unwrap_or_default()
+    }
+}
+
+impl Iterator for Events {
+    type Item = Event;
+
+    fn next(&mut self) -> Option<Event> {
+        loop {
+            if let Some(event) = self.wait(TICK) {
+                return Some(event);
+            }
+            if self.ending.is_some() {
+                return None;
+            }
+        }
+    }
 }
