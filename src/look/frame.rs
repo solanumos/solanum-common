@@ -11,6 +11,7 @@ use gtk4 as gtk;
 
 pub use page::Page;
 
+use super::row::Row;
 use super::{Heard, Hint, Weakly, caption};
 use crate::words::t;
 
@@ -46,6 +47,7 @@ struct Inner {
     current: RefCell<String>,
     picked: RefCell<Option<Heard>>,
     told: RefCell<Vec<(glib::WeakRef<gtk::Widget>, Vec<Hint>)>>,
+    last: glib::WeakRef<Row>,
     watched: Cell<bool>,
 }
 
@@ -125,6 +127,7 @@ impl Frame {
                 current: RefCell::default(),
                 picked: RefCell::default(),
                 told: RefCell::default(),
+                last: glib::WeakRef::new(),
                 watched: Cell::new(false),
             }),
         };

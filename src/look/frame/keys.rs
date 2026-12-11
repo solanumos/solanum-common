@@ -59,6 +59,13 @@ impl Frame {
         let typing = typing(Some(&focus));
         match key {
             gdk::Key::slash if !typing => self.inner.search.grab_focus(),
+            gdk::Key::Tab | gdk::Key::ISO_Left_Tab if !focus.is::<gtk::TextView>() => {
+                self.tab(
+                    key == gdk::Key::ISO_Left_Tab
+                        || modifiers.contains(gdk::ModifierType::SHIFT_MASK),
+                );
+                true
+            }
             gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter if !typing => {
                 focus.activate()
             }
@@ -83,7 +90,71 @@ impl Frame {
     }
 
     pub(super) fn enter_rows(&self) -> bool {
-        self.rows().first().is_some_and(|row| row.grab_focus())
+        let last = self.inner.last.upgrade();
+        let rows = self.rows();
+        match last.filter(|row| rows.contains(row)) {
+            Some(row) => row.grab_focus(),
+            None => rows.first().is_some_and(|row| row.grab_focus()),
+        }
+    }
+
+    fn tab(&self, back: bool) {
+        let inner = &self.inner;
+        let focus = self.focused();
+        let within = |widget: &gtk::Widget| {
+            focus
+                .as_ref()
+                .is_some_and(|focus| focus.is_ancestor(widget))
+        };
+        let page = inner
+            .pages
+            .borrow()
+            .iter()
+            .find(|page| within(page.0.section.upcast_ref()))
+            .cloned();
+        let page = page.or_else(|| self.find(&self.current()));
+        let extras = page
+            .map(|page| page.0.extras.clone())
+            .filter(|extras| extras.is_mapped());
+        let direction = if back {
+            gtk::DirectionType::TabBackward
+        } else {
+            gtk::DirectionType::TabForward
+        };
+        let zone = match &extras {
+            _ if within(inner.sidebar.upcast_ref()) => 2,
+            _ if within(inner.search.upcast_ref()) => 2 * usize::from(!back),
+            Some(extras) if within(extras.upcast_ref()) => {
+                if extras.child_focus(direction) {
+                    return;
+                }
+                1
+            }
+            _ => 0,
+        };
+        for step in 1..3 {
+            let next = if back {
+                (zone + 3 - step) % 3
+            } else {
+                (zone + step) % 3
+            };
+            let moved = match next {
+                0 => self.enter_rows(),
+                1 => extras
+                    .as_ref()
+                    .is_some_and(|extras| extras.child_focus(direction)),
+                _ => self.to_sidebar(),
+            };
+            if moved {
+                return;
+            }
+        }
+    }
+
+    fn to_sidebar(&self) -> bool {
+        let sidebar = &self.inner.sidebar;
+        let entry = sidebar.selected_row().or_else(|| sidebar.row_at_index(0));
+        entry.is_some_and(|entry| entry.grab_focus())
     }
 
     fn watch(&self) {

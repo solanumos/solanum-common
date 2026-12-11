@@ -45,6 +45,9 @@ impl Frame {
             .as_ref()
             .and_then(|focus| focus.ancestor(Row::static_type()))
             .and_downcast::<Row>();
+        if let Some(row) = &row {
+            inner.last.set(Some(row));
+        }
         let typing = focus
             .as_ref()
             .is_some_and(|focus| focus.is::<gtk::Editable>());
@@ -55,7 +58,8 @@ impl Frame {
             (None, None) if listing => said(&[("Up Down", "pages"), ("Enter", "open")]),
             (None, None) => Vec::new(),
         };
-        pairs.extend(said(&[("", "type to search")]));
+        let tab = if listing { "rows" } else { "next" };
+        pairs.extend(said(&[("Tab", tab), ("", "type to search")]));
         self.tell(&pairs);
     }
 
