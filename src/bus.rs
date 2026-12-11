@@ -9,11 +9,12 @@ use zbus::export::futures_util::future::{Either, select};
 use zbus::export::futures_util::stream::{SelectAll, StreamExt};
 use zbus::export::serde::de::DeserializeOwned;
 use zbus::message::Type as Kind;
-use zbus::proxy::{Builder, CacheProperties};
+use zbus::proxy::{Builder, CacheProperties, MethodFlags};
 use zbus::zvariant::{DynamicType, OwnedValue, Type, Value};
 use zbus::{Connection, MatchRule, Message, MessageStream, Proxy};
 
 pub const LIMIT: Duration = Duration::from_secs(5);
+pub const ASKING: Duration = Duration::from_secs(300);
 const DAEMON: &str = "org.freedesktop.DBus";
 const DAEMON_PATH: &str = "/org/freedesktop/DBus";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
@@ -32,6 +33,7 @@ pub struct Bus {
     connection: Connection,
     which: Which,
     limit: Duration,
+    asking: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -134,6 +136,7 @@ impl Bus {
             connection,
             which,
             limit,
+            asking: false,
         })
     }
 
@@ -148,6 +151,14 @@ impl Bus {
     pub fn within(&self, limit: Duration) -> Bus {
         Bus {
             limit,
+            ..self.clone()
+        }
+    }
+
+    pub fn asking(&self) -> Bus {
+        Bus {
+            limit: ASKING.max(self.limit),
+            asking: true,
             ..self.clone()
         }
     }
@@ -172,7 +183,12 @@ impl Bus {
         B: zbus::export::serde::Serialize + DynamicType,
         R: DeserializeOwned + Type,
     {
-        within(self.limit, async {
+        let flags = if self.asking {
+            MethodFlags::AllowInteractiveAuth.into()
+        } else {
+            Default::default()
+        };
+        let answer = within(self.limit, async {
             let proxy: Proxy = Builder::new(&self.connection)
                 .destination(service)?
                 .path(path)?
@@ -180,8 +196,9 @@ impl Bus {
                 .cache_properties(CacheProperties::No)
                 .build()
                 .await?;
-            proxy.call(method, body).await
-        })
+            proxy.call_with_flags(method, flags, body).await
+        })?;
+        answer.ok_or_else(|| unreadable(format!("{interface}.{method} gave no answer")))
     }
 
     pub fn property<T>(
