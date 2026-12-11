@@ -63,7 +63,7 @@ pub fn layer(window: &impl IsA<gtk::Window>, kind: Layer, monitor: Option<&gdk::
             let anchors = vec![edge, one, other];
             (Level::Top, anchors, KeyboardMode::OnDemand, "panel")
         }
-        Layer::Dock(edge) => (Level::Top, vec![edge], KeyboardMode::OnDemand, "dock"),
+        Layer::Dock(edge) => (Level::Top, vec![edge], KeyboardMode::None, "dock"),
         Layer::Overlay => (
             Level::Overlay,
             ALL.to_vec(),
