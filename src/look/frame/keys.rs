@@ -198,7 +198,11 @@ impl Frame {
             let frame = self.weak();
             window.connect_focus_widget_notify(move |_| frame.with(|frame| frame.retell()));
             let frame = self.weak();
-            window.connect_unrealize(move |_| frame.with(|frame| frame.inner.end()));
+            window.connect_unrealize(move |window| {
+                if !gtk::Window::list_toplevels().contains(window.upcast_ref()) {
+                    frame.with(|frame| frame.inner.end());
+                }
+            });
         }
         let frame = self.weak();
         glib::idle_add_local_once(move || {
