@@ -1,7 +1,14 @@
-use std::fs::OpenOptions;
-use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File, OpenOptions, Permissions};
+use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+const LINKS: usize = 40;
+const STALE: Duration = Duration::from_secs(3600);
+const RANDOM: usize = 13;
 
 fn failed(text: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, text)
@@ -34,4 +41,165 @@ pub fn read_text(path: &Path, most: u64) -> io::Result<String> {
         Ok(text) => text,
         Err(bad) => String::from_utf8_lossy(bad.as_bytes()).into_owned(),
     })
+}
+
+pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
+    let target = follow(path)?;
+    match fs::metadata(&target) {
+        Ok(info) if info.file_type().is_file() => {
+            let owner = (unsafe { libc::geteuid() } == 0).then(|| (info.uid(), info.gid()));
+            replace(&target, data, Some(info.mode() & 0o7777), owner)
+        }
+        Ok(_) => Err(failed(format!("{} isn't a plain file", target.display()))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => replace(&target, data, None, None),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn install(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
+    replace(path, data, Some(mode & 0o7777), None)
+}
+
+pub fn link(target: &Path, link: &Path) -> io::Result<()> {
+    let (folder, name) = split(link)?;
+    let temporary = temporary(&folder, name);
+    symlink(target, &temporary)?;
+    if let Err(error) = fs::rename(&temporary, link) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    sweep(&folder, name);
+    sync_folder(&folder)
+}
+
+fn split(path: &Path) -> io::Result<(PathBuf, &OsStr)> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| failed(format!("{} names no file", path.display())))?;
+    let folder = match path.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    Ok((folder, name))
+}
+
+fn follow(path: &Path) -> io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    for _ in 0..LINKS {
+        let Ok(target) = fs::read_link(&path) else {
+            return Ok(path);
+        };
+        path = if target.is_absolute() {
+            target
+        } else {
+            split(&path)?.0.join(target)
+        };
+    }
+    Err(failed(format!(
+        "{}: too many levels of symbolic links",
+        path.display()
+    )))
+}
+
+fn replace(
+    path: &Path,
+    data: &[u8],
+    mode: Option<u32>,
+    owner: Option<(u32, u32)>,
+) -> io::Result<()> {
+    let (folder, name) = split(path)?;
+    let temporary = temporary(&folder, name);
+    let written = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode.unwrap_or(0o644))
+            .open(&temporary)?;
+        file.write_all(data)?;
+        if let Some(mode) = mode {
+            file.set_permissions(Permissions::from_mode(mode))?;
+        }
+        if let Some((uid, gid)) = owner {
+            std::os::unix::fs::fchown(&file, Some(uid), Some(gid))?;
+        }
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, path)
+    })();
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    sweep(&folder, name);
+    sync_folder(&folder)
+}
+
+fn random() -> u64 {
+    let mut bytes = [0u8; 8];
+    let got = unsafe { libc::getrandom(bytes.as_mut_ptr().cast(), bytes.len(), 0) };
+    if got == bytes.len() as isize {
+        return u64::from_ne_bytes(bytes);
+    }
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|since| since.as_nanos() as u64)
+        .unwrap_or(0);
+    now ^ (u64::from(std::process::id()) << 32)
+}
+
+fn base36(mut value: u64) -> String {
+    let mut digits = [b'0'; RANDOM];
+    for digit in digits.iter_mut().rev() {
+        *digit = b"0123456789abcdefghijklmnopqrstuvwxyz"[(value % 36) as usize];
+        value /= 36;
+    }
+    String::from_utf8_lossy(&digits).into_owned()
+}
+
+fn temporary(folder: &Path, name: &OsStr) -> PathBuf {
+    let mut file = OsString::from(".");
+    file.push(name);
+    file.push(".");
+    file.push(base36(random()));
+    folder.join(file)
+}
+
+fn sweep(folder: &Path, name: &OsStr) {
+    let mut prefix = b".".to_vec();
+    prefix.extend_from_slice(name.as_bytes());
+    prefix.push(b'.');
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file = entry.file_name();
+        let Some(rest) = file.as_bytes().strip_prefix(prefix.as_slice()) else {
+            continue;
+        };
+        if rest.len() != RANDOM
+            || !rest
+                .iter()
+                .all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase())
+        {
+            continue;
+        }
+        let Ok(info) = entry.metadata() else {
+            continue;
+        };
+        let old = info
+            .modified()
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age > STALE);
+        if old && !info.is_dir() {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn sync_folder(folder: &Path) -> io::Result<()> {
+    match File::open(folder)?.sync_all() {
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => Ok(()),
+        other => other,
+    }
 }
