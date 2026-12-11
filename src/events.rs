@@ -84,6 +84,8 @@ pub struct Events {
     stop: Arc<AtomicBool>,
     id: u32,
     ending: Option<Ending>,
+    pub(crate) pkexec: bool,
+    pub(crate) spoke: bool,
 }
 
 #[derive(Default)]
@@ -649,6 +651,8 @@ impl Events {
             stop,
             id,
             ending: None,
+            pkexec: false,
+            spoke: false,
         })
     }
 
@@ -676,7 +680,10 @@ impl Events {
             return None;
         }
         match self.events.recv_timeout(limit) {
-            Ok(event) => Some(event),
+            Ok(event) => {
+                self.spoke = true;
+                Some(event)
+            }
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => {
                 let ending = match self.runner.take().map(JoinHandle::join) {

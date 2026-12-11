@@ -1458,9 +1458,28 @@ impl Screen {
             progress: None,
             log: Vec::new(),
         };
+        let mut first = None;
+        if events.pkexec && !events.spoke {
+            self.suspend()?;
+            println!("\n{}\n", t("Waiting for an administrator's password", &[]));
+            first = quiet(|| {
+                loop {
+                    if let Some(event) = events.wait(TICK) {
+                        return Some(event);
+                    }
+                    if events.ended() {
+                        return None;
+                    }
+                }
+            });
+            self.resume()?;
+        }
         let mut stopping = false;
         loop {
-            let event = events.wait(TICK);
+            let event = match first.take() {
+                Some(event) => Some(event),
+                None => events.wait(TICK),
+            };
             if let Some(event) = event {
                 if event.kind.asks() {
                     let given = match event.kind {

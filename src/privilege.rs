@@ -156,7 +156,9 @@ impl Root {
             command.arg(&self.action);
         }
         command.arg(&self.verb).args(&self.args);
-        Events::start(command, self.limit)
+        let mut events = Events::start(command, self.limit)?;
+        events.pkexec = pkexec;
+        Ok(events)
     }
 }
 
