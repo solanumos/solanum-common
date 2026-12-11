@@ -1,7 +1,9 @@
 mod choice;
 mod plain;
+mod slider;
 mod toggle;
 
+use std::any::Any;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
@@ -66,6 +68,7 @@ glib::wrapper! {
 
 struct State {
     control: Rc<dyn Control>,
+    kind: Rc<dyn Any>,
     name: gtk::Label,
     help: gtk::Label,
     mark: Mark,
@@ -111,8 +114,10 @@ impl Row {
         let column = gtk::Box::new(gtk::Orientation::Vertical, 16);
         column.append(&line);
         row.set_child(Some(&column));
+        let control = Rc::new(control);
         let state = State {
-            control: Rc::new(control),
+            control: control.clone(),
+            kind: control,
             name,
             help,
             mark,
@@ -130,6 +135,12 @@ impl Row {
             .state
             .get()
             .expect("a row is made by one of its kinds")
+    }
+
+    fn with<C: 'static>(&self, act: impl FnOnce(&C)) {
+        if let Some(control) = self.state().kind.downcast_ref::<C>() {
+            act(control);
+        }
     }
 
     fn labels(&self, widget: &impl IsA<gtk::Accessible>) {
