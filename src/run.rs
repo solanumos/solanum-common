@@ -63,7 +63,11 @@ fn exited(pid: libc::pid_t) -> bool {
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
     let done = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) };
-    done == 0 && unsafe { info.si_pid() } != 0
+    if done != 0 {
+        return io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD);
+    }
+    let found = unsafe { info.si_pid() };
+    found != 0
 }
 
 fn group(pid: libc::pid_t, signal: libc::c_int) {
@@ -277,9 +281,14 @@ impl Limit {
         if ended.is_some() {
             group(pid, libc::SIGKILL);
         }
-        let status = child.wait()?;
-        output.code = status.code();
-        output.signal = status.signal();
+        match child.wait() {
+            Ok(status) => {
+                output.code = status.code();
+                output.signal = status.signal();
+            }
+            Err(error) if error.raw_os_error() == Some(libc::ECHILD) => {}
+            Err(error) => return Err(error),
+        }
         Ok(output)
     }
 }
