@@ -1,5 +1,6 @@
 use std::env;
 use std::io::{self, IsTerminal, Stdout};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Once, OnceLock};
 use std::time::Duration;
@@ -24,9 +25,13 @@ const LEAVE: &[u8] = b"\x1b[?1049l\x1b[?25h";
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static SAVED: OnceLock<libc::termios> = OnceLock::new();
 
+type Changed = Rc<dyn Fn(&str, &mut Screen)>;
+
 #[derive(Clone)]
 enum Kind {
     Heading,
+    Toggle,
+    Button,
     Note,
 }
 
@@ -38,6 +43,7 @@ pub struct Row {
     help: String,
     words: String,
     status: Option<Status>,
+    changed: Option<Changed>,
 }
 
 pub struct Page {
@@ -56,6 +62,7 @@ pub struct Screen {
 enum Done {
     Stay,
     Leave,
+    Call(Changed, String),
 }
 
 fn console() -> bool {
@@ -136,6 +143,10 @@ fn found(text: &str, filter: &str) -> bool {
         .all(|word| text.contains(word))
 }
 
+fn yes(on: bool) -> String {
+    String::from(if on { "yes" } else { "no" })
+}
+
 fn cut(text: &str, room: usize) -> String {
     if text.chars().count() <= room {
         return text.to_string();
@@ -195,7 +206,16 @@ impl Row {
             help: String::new(),
             words: label.to_lowercase(),
             status: None,
+            changed: None,
         }
+    }
+
+    pub fn toggle(label: &str, on: bool) -> Row {
+        Row::build(label, Kind::Toggle, yes(on))
+    }
+
+    pub fn button(label: &str, press: &str) -> Row {
+        Row::build(label, Kind::Button, press.to_string())
     }
 
     pub fn note(label: &str, detail: &str) -> Row {
@@ -221,6 +241,11 @@ impl Row {
         self
     }
 
+    pub fn on_change(mut self, changed: impl Fn(&str, &mut Screen) + 'static) -> Row {
+        self.changed = Some(Rc::new(changed));
+        self
+    }
+
     pub fn label(&self) -> &str {
         &self.label
     }
@@ -239,8 +264,17 @@ impl Row {
 
     fn shown(&self) -> String {
         match &self.kind {
+            Kind::Toggle => t(if self.value == "yes" { "On" } else { "Off" }, &[]),
+            Kind::Button => format!("[ {} ]", self.value),
             Kind::Heading => String::new(),
             Kind::Note => self.value.clone(),
+        }
+    }
+
+    fn told(&self, value: String) -> Done {
+        match &self.changed {
+            Some(changed) => Done::Call(Rc::clone(changed), value),
+            None => Done::Stay,
         }
     }
 }
@@ -328,6 +362,8 @@ impl Page {
                 self.cursor = 0;
                 self.settle();
             }
+            KeyCode::Enter => return self.activate(),
+            KeyCode::Char(' ') => return self.space(),
             _ => {}
         }
         if let Some(letter) = typed(&key) {
@@ -336,6 +372,35 @@ impl Page {
             self.settle();
         }
         Done::Stay
+    }
+
+    fn activate(&mut self) -> Done {
+        let Some(at) = self.current() else {
+            return Done::Stay;
+        };
+        let row = &self.rows[at];
+        match &row.kind {
+            Kind::Toggle => self.flip(at),
+            Kind::Button => row.told(row.value.clone()),
+            _ => Done::Stay,
+        }
+    }
+
+    fn space(&mut self) -> Done {
+        let Some(at) = self.current() else {
+            return Done::Stay;
+        };
+        match &self.rows[at].kind {
+            Kind::Toggle => self.flip(at),
+            Kind::Button => self.rows[at].told(self.rows[at].value.clone()),
+            _ => Done::Stay,
+        }
+    }
+
+    fn flip(&mut self, at: usize) -> Done {
+        let row = &mut self.rows[at];
+        row.value = yes(row.value != "yes");
+        row.told(row.value.clone())
     }
 
     fn lines(&self, at: usize, focused: bool, width: usize) -> Vec<Line<'static>> {
@@ -366,14 +431,21 @@ impl Page {
 
     fn keys(&self) -> Vec<String> {
         let pair = |keys: &str, word: &str| format!("{keys} {}", t(word, &[]));
-        vec![
-            t("Type to search", &[]),
-            if self.filter.is_empty() {
-                pair("Esc", "goes back")
-            } else {
-                pair("Esc", "clears the search")
+        let mut keys = match self.current().map(|at| &self.rows[at]) {
+            Some(row) => match &row.kind {
+                Kind::Toggle => vec![pair("Space", "flips")],
+                Kind::Button => vec![format!("Enter {}", row.value.to_lowercase())],
+                Kind::Heading | Kind::Note => Vec::new(),
             },
-        ]
+            None => Vec::new(),
+        };
+        keys.push(t("Type to search", &[]));
+        keys.push(if self.filter.is_empty() {
+            pair("Esc", "goes back")
+        } else {
+            pair("Esc", "clears the search")
+        });
+        keys
     }
 
     fn draw(&mut self, area: ratatui::layout::Rect, notice: &str) -> Vec<Line<'static>> {
@@ -536,6 +608,7 @@ impl Screen {
             match page.press(key) {
                 Done::Stay => {}
                 Done::Leave => return Ok(()),
+                Done::Call(changed, value) => changed(&value, self),
             }
         }
     }
