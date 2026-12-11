@@ -24,6 +24,7 @@ pub const TOO_LONG: i32 = 124;
 pub const DISMISSED: i32 = 126;
 pub const NOT_ALLOWED: i32 = 127;
 const WAITING: Duration = Duration::from_secs(60 * 60);
+const MOST: usize = 100;
 const LONGEST: usize = 4096;
 
 type Handler = Box<dyn Fn(&Call) -> Result<(), Box<dyn Error>>>;
@@ -53,12 +54,14 @@ pub struct Call {
 struct Verb {
     name: String,
     patterns: Vec<String>,
+    takes: Option<RangeInclusive<usize>>,
     handler: Handler,
 }
 
 pub struct Helper {
     name: String,
     verbs: Vec<Verb>,
+    problems: Vec<String>,
 }
 
 fn verb_name(text: &str) -> bool {
@@ -116,12 +119,21 @@ impl Root {
 
 impl Verb {
     fn count(&self) -> RangeInclusive<usize> {
-        self.patterns.len()..=self.patterns.len()
+        self.takes
+            .clone()
+            .unwrap_or(self.patterns.len()..=self.patterns.len())
     }
 
     fn check(&self) -> Result<Vec<Regex>, String> {
         if !verb_name(&self.name) {
             return Err(format!("{:?} isn't a verb's name", self.name));
+        }
+        let count = self.count();
+        if count.start() > count.end() || *count.end() > MOST {
+            return Err(format!("{} takes {count:?} arguments", self.name));
+        }
+        if self.patterns.is_empty() && *count.end() > 0 {
+            return Err(format!("{} takes arguments but has no pattern", self.name));
         }
         self.patterns
             .iter()
@@ -204,6 +216,7 @@ impl Helper {
         Helper {
             name: name.to_string(),
             verbs: Vec::new(),
+            problems: Vec::new(),
         }
     }
 
@@ -221,8 +234,30 @@ impl Helper {
         self.verbs.push(Verb {
             name: name.to_string(),
             patterns,
+            takes: None,
             handler: Box::new(handler),
         });
+        self
+    }
+
+    fn last(&mut self, what: &str) -> Option<&mut Verb> {
+        if self.verbs.is_empty() {
+            self.problems.push(format!("{what} comes before any verb"));
+        }
+        self.verbs.last_mut()
+    }
+
+    pub fn then(mut self, pattern: &str) -> Helper {
+        if let Some(verb) = self.last("then") {
+            verb.patterns.push(pattern.to_string());
+        }
+        self
+    }
+
+    pub fn takes(mut self, count: RangeInclusive<usize>) -> Helper {
+        if let Some(verb) = self.last("takes") {
+            verb.takes = Some(count);
+        }
         self
     }
 
@@ -231,6 +266,9 @@ impl Helper {
     }
 
     fn check(&self) -> Result<(), String> {
+        if let Some(problem) = self.problems.first() {
+            return Err(problem.clone());
+        }
         if !named(&self.name) {
             return Err(format!("{:?} isn't a helper's name", self.name));
         }
