@@ -115,6 +115,24 @@ impl Page {
         self.0.frame.with(|frame| frame.refresh());
     }
 
+    pub fn insert_before(&self, row: &Row, before: &Row) {
+        self.put(row, before, 0);
+    }
+
+    pub fn insert_after(&self, row: &Row, after: &Row) {
+        self.put(row, after, 1);
+    }
+
+    fn put(&self, row: &Row, near: &Row, offset: i32) {
+        if !self.holds(near) {
+            return;
+        }
+        row.set_header(gtk::Widget::NONE);
+        row.place(self.downgrade(), near.heading());
+        self.0.list.insert(row, near.index() + offset);
+        self.0.frame.with(|frame| frame.refresh());
+    }
+
     pub fn remove(&self, row: &Row) {
         if !self.holds(row) {
             return;
