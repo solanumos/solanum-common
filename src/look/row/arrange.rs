@@ -181,6 +181,24 @@ impl Arrange {
             row.grab_focus();
         }
     }
+
+    fn nudge(&self, side: Option<i32>, upright: Option<i32>) {
+        let (line, spot) = (self.line.get(), self.spot());
+        let mut next = self.parts.borrow().clone();
+        if let Some(to) = side.and_then(|direction| step(spot, direction, next[line].len())) {
+            next[line].swap(spot, to);
+            self.at.set(to);
+        } else if let Some(to) = upright.and_then(|direction| step(line, direction, next.len())) {
+            let name = next[line].remove(spot);
+            let place = spot.min(next[to].len());
+            next[to].insert(place, name);
+            self.line.set(to);
+            self.at.set(place);
+        } else {
+            return;
+        }
+        self.save(next);
+    }
 }
 
 impl Control for Arrange {
@@ -196,7 +214,11 @@ impl Control for Arrange {
         if self.adding() {
             said(&[("Left Right", "move"), ("Enter", "add one")])
         } else {
-            said(&[("Left Right", "move")])
+            said(&[
+                ("Left Right", "move"),
+                ("Shift Arrows", "move it"),
+                ("Delete", "take it off"),
+            ])
         }
     }
 
@@ -209,8 +231,20 @@ impl Control for Arrange {
         }
     }
 
-    fn key(&self, row: &Row, key: gdk::Key, _: bool) -> bool {
+    fn key(&self, row: &Row, key: gdk::Key, shift: bool) -> bool {
+        if matches!(key, gdk::Key::Delete | gdk::Key::KP_Delete) {
+            if !self.adding() {
+                let mut next = self.parts.borrow().clone();
+                next[self.line.get()].remove(self.spot());
+                self.save(next);
+            }
+            return true;
+        }
         let (side, upright) = (across(key), down(key));
+        if shift && !self.adding() && (side.is_some() || upright.is_some()) {
+            self.nudge(side, upright);
+            return true;
+        }
         if let Some(direction) = side {
             let count = self.parts.borrow()[self.line.get()].len() + 1;
             let at = (self.spot() as i32 + direction).rem_euclid(count as i32);
