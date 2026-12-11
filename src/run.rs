@@ -1,6 +1,7 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -323,7 +324,30 @@ impl Limit {
     }
 }
 
+fn runnable(file: &Path) -> bool {
+    let Ok(name) = CString::new(file.as_os_str().as_bytes()) else {
+        return false;
+    };
+    file.metadata().is_ok_and(|info| info.is_file())
+        && unsafe { libc::access(name.as_ptr(), libc::X_OK) } == 0
+}
+
+fn installed(program: &str) -> bool {
+    if program.contains('/') {
+        return runnable(Path::new(program));
+    }
+    let folders = std::env::var_os("PATH").unwrap_or_else(|| OsString::from("/bin:/usr/bin"));
+    !program.is_empty()
+        && std::env::split_paths(&folders).any(|folder| runnable(&folder.join(program)))
+}
+
 pub fn detach<S: AsRef<OsStr>>(program: &str, args: &[S]) -> io::Result<()> {
+    if !installed(program) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("there's no program {program}"),
+        ));
+    }
     let managed = std::env::var_os("XDG_RUNTIME_DIR")
         .is_some_and(|folder| Path::new(&folder).join("systemd/private").exists());
     let mut command = if managed {
