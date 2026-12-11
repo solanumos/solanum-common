@@ -3,9 +3,9 @@ mod plain;
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
-use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
+use gtk::{gdk, glib};
 use gtk4 as gtk;
 
 use super::caption;
@@ -15,6 +15,12 @@ use crate::status::Status;
 
 trait Control {
     fn set(&self, value: &str) -> Option<String>;
+
+    fn activate(&self, _row: &Row) {}
+
+    fn key(&self, _row: &Row, _key: gdk::Key, _shift: bool) -> bool {
+        false
+    }
 }
 
 mod imp {
@@ -171,6 +177,15 @@ impl Row {
             .collect::<Vec<_>>();
         said.extend(Some(state.help.text().to_string()).filter(|help| !help.is_empty()));
         self.update_property(&[gtk::accessible::Property::Description(&said.join(". "))]);
+    }
+
+    pub(super) fn activated(&self) {
+        self.state().control.activate(self);
+    }
+
+    pub(super) fn pressed(&self, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
+        let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
+        self.focus_child().is_none() && self.state().control.key(self, key, shift)
     }
 
     pub(super) fn matches(&self, words: &[String], page: &str) -> bool {

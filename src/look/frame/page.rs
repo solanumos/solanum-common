@@ -37,6 +37,11 @@ impl Page {
         list.add_css_class("rows");
         list.set_selection_mode(gtk::SelectionMode::None);
         list.update_property(&[gtk::accessible::Property::Label(label)]);
+        list.connect_row_activated(|_, row| {
+            if let Some(row) = row.downcast_ref::<Row>() {
+                row.activated();
+            }
+        });
         let page_name = label.to_lowercase();
         list.set_filter_func(move |row| {
             let words = query.borrow();

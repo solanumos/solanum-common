@@ -1,6 +1,7 @@
+mod keys;
 mod page;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak as Gone};
 
 use gtk::glib;
@@ -42,6 +43,7 @@ struct Inner {
     group: RefCell<String>,
     current: RefCell<String>,
     picked: RefCell<Option<Heard>>,
+    watched: Cell<bool>,
 }
 
 fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
@@ -109,9 +111,11 @@ impl Frame {
                 group: RefCell::default(),
                 current: RefCell::default(),
                 picked: RefCell::default(),
+                watched: Cell::new(false),
             }),
         };
         frame.wire();
+        frame.keys();
         frame
     }
 
@@ -275,7 +279,8 @@ impl Frame {
         let inner = &self.inner;
         let searching = !inner.query.borrow().is_empty();
         let current = self.current();
-        let mut found = false;
+        let focus = self.focused();
+        let (mut found, mut lost) = (false, false);
         for page in inner.pages.borrow().iter() {
             let any = page
                 .rows()
@@ -284,8 +289,15 @@ impl Frame {
             let shown = if searching { any } else { page.0.id == current };
             page.0.title.set_visible(searching);
             page.0.section.set_visible(shown);
+            lost |= !shown
+                && focus
+                    .as_ref()
+                    .is_some_and(|focus| focus.is_ancestor(&page.0.section));
             found |= any;
         }
         inner.empty.set_visible(searching && !found);
+        if lost {
+            self.enter_rows();
+        }
     }
 }

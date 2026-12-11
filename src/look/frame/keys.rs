@@ -1,0 +1,101 @@
+use gtk::prelude::*;
+use gtk::{gdk, glib};
+use gtk4 as gtk;
+
+use super::Frame;
+use crate::look::row::Row;
+use crate::look::{Weakly, down};
+
+fn typing(focus: Option<&gtk::Widget>) -> bool {
+    focus.is_some_and(|focus| focus.is::<gtk::Editable>() || focus.is::<gtk::TextView>())
+}
+
+impl Frame {
+    pub(super) fn keys(&self) {
+        let inner = &self.inner;
+        let frame = self.weak();
+        inner.sidebar.connect_row_activated(move |_, _| {
+            frame.with(|frame| frame.enter_rows());
+        });
+        let frame = self.weak();
+        inner.search.connect_activate(move |_| {
+            frame.with(|frame| frame.enter_rows());
+        });
+        let down = gtk::EventControllerKey::new();
+        down.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let frame = self.weak();
+        down.connect_key_pressed(move |_, key, _, _| {
+            glib::Propagation::from(key == gdk::Key::Down && frame.with(|frame| frame.enter_rows()))
+        });
+        inner.search.add_controller(down);
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let frame = self.weak();
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            glib::Propagation::from(frame.with(|frame| frame.shortcut(key, modifiers)))
+        });
+        self.root.add_controller(keys);
+        let frame = self.weak();
+        self.root
+            .connect_map(move |_| frame.with(|frame| frame.watch()));
+    }
+
+    fn shortcut(&self, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
+        let focus = self.focused();
+        let Some(focus) =
+            focus.filter(|focus| focus.ancestor(gtk::Popover::static_type()).is_none())
+        else {
+            return false;
+        };
+        if let Some(row) = focus.downcast_ref::<Row>() {
+            if row.pressed(key, modifiers) {
+                return true;
+            }
+            if let Some(direction) = down(key) {
+                self.step(row, direction);
+                return true;
+            }
+        }
+        let typing = typing(Some(&focus));
+        match key {
+            gdk::Key::slash if !typing => self.inner.search.grab_focus(),
+            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter if !typing => {
+                focus.activate()
+            }
+            _ => false,
+        }
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        let pages = self.inner.pages.borrow();
+        let shown = pages.iter().filter(|page| page.0.section.get_visible());
+        let rows = shown.flat_map(|page| page.rows());
+        rows.filter(|row| row.get_visible() && row.is_child_visible() && row.is_sensitive())
+            .collect()
+    }
+
+    pub(super) fn step(&self, row: &Row, direction: i32) -> bool {
+        let rows = self.rows();
+        let at = rows.iter().position(|each| each == row);
+        let next = at.and_then(|at| at.checked_add_signed(direction as isize));
+        next.and_then(|next| rows.get(next))
+            .is_some_and(|next| next.grab_focus())
+    }
+
+    pub(super) fn enter_rows(&self) -> bool {
+        self.rows().first().is_some_and(|row| row.grab_focus())
+    }
+
+    fn watch(&self) {
+        let inner = &self.inner;
+        if inner.watched.replace(true) {
+            return;
+        }
+        let frame = self.weak();
+        glib::idle_add_local_once(move || {
+            frame.with(|frame| {
+                frame.enter_rows();
+            });
+        });
+    }
+}

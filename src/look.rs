@@ -13,8 +13,8 @@ pub use layer::{Edge, Layer, layer, reserve};
 pub use marks::{Mark, Tone, dither, hatch};
 pub use row::Row;
 
-use gtk::glib;
 use gtk::prelude::*;
+use gtk::{gdk, glib};
 
 static NAME: OnceLock<String> = OnceLock::new();
 
@@ -41,6 +41,14 @@ fn caption(text: &str, class: &str) -> gtk::Label {
     label.set_xalign(0.0);
     label.set_wrap(true);
     label
+}
+
+fn down(key: gdk::Key) -> Option<i32> {
+    match key {
+        gdk::Key::Up | gdk::Key::KP_Up => Some(-1),
+        gdk::Key::Down | gdk::Key::KP_Down => Some(1),
+        _ => None,
+    }
 }
 
 trait Weakly<T> {
