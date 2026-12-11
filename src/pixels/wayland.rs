@@ -666,7 +666,6 @@ impl<P: Program> State<P> {
         if !shown.dirty || !shown.configured || shown.waiting {
             return;
         }
-        shown.dirty = false;
         let (width, height) = (shown.size.0 as i32, shown.size.1 as i32);
         let (columns, rows) = Canvas::pixels(width, height, shown.scale);
         let stride = columns * 4;
@@ -710,6 +709,7 @@ impl<P: Program> State<P> {
             return;
         }
         surface.commit();
+        shown.dirty = false;
         shown.waiting = true;
         shown.buffer = Some(buffer);
     }
