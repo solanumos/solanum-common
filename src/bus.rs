@@ -14,6 +14,7 @@ use zbus::zvariant::{DynamicType, OwnedValue, Type, Value};
 use zbus::{Connection, MatchRule, Message, MessageStream, Proxy};
 
 pub mod logind;
+pub mod upower;
 
 pub const LIMIT: Duration = Duration::from_secs(5);
 pub const ASKING: Duration = Duration::from_secs(300);
@@ -106,6 +107,28 @@ pub(crate) fn within<T>(
             )),
         }
     })
+}
+
+pub(crate) fn text(props: &Props, key: &str) -> String {
+    props
+        .get(key)
+        .and_then(|value| <&str>::try_from(value).ok())
+        .unwrap_or_default()
+        .to_string()
+}
+
+pub(crate) fn flag(props: &Props, key: &str) -> bool {
+    props
+        .get(key)
+        .and_then(|value| bool::try_from(value).ok())
+        .unwrap_or(false)
+}
+
+pub(crate) fn number<T>(props: &Props, key: &str) -> Option<T>
+where
+    T: for<'a> TryFrom<&'a OwnedValue>,
+{
+    props.get(key).and_then(|value| T::try_from(value).ok())
 }
 
 fn signal(message: Message) -> Option<Signal> {
