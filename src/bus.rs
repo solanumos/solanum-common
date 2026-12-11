@@ -6,15 +6,18 @@ use std::time::Duration;
 
 pub use zbus;
 use zbus::export::futures_util::future::{Either, select};
+use zbus::export::futures_util::stream::{SelectAll, StreamExt};
 use zbus::export::serde::de::DeserializeOwned;
+use zbus::message::Type as Kind;
 use zbus::proxy::{Builder, CacheProperties};
 use zbus::zvariant::{DynamicType, OwnedValue, Type, Value};
-use zbus::{Connection, Proxy};
+use zbus::{Connection, MatchRule, Message, MessageStream, Proxy};
 
 pub const LIMIT: Duration = Duration::from_secs(5);
 const DAEMON: &str = "org.freedesktop.DBus";
 const DAEMON_PATH: &str = "/org/freedesktop/DBus";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+const QUEUED: usize = 256;
 
 pub type Props = HashMap<String, OwnedValue>;
 
@@ -27,7 +30,22 @@ enum Which {
 #[derive(Clone, Debug)]
 pub struct Bus {
     connection: Connection,
+    which: Which,
     limit: Duration,
+}
+
+#[derive(Clone, Debug)]
+pub struct Signal {
+    pub sender: String,
+    pub path: String,
+    pub interface: String,
+    pub member: String,
+    pub message: Message,
+}
+
+pub struct Watch {
+    bus: Bus,
+    stream: SelectAll<MessageStream>,
 }
 
 fn failed(error: zbus::Error) -> io::Error {
@@ -79,6 +97,31 @@ pub(crate) fn within<T>(
     })
 }
 
+fn signal(message: Message) -> Option<Signal> {
+    if message.message_type() != Kind::Signal {
+        return None;
+    }
+    let header = message.header();
+    let named = |name: Option<&str>| name.unwrap_or_default().to_string();
+    let member = named(header.member().map(|name| name.as_str()));
+    let interface = named(header.interface().map(|name| name.as_str()));
+    if member.is_empty()
+        || (interface == DAEMON && matches!(member.as_str(), "NameAcquired" | "NameLost"))
+    {
+        return None;
+    }
+    let sender = named(header.sender().map(|name| name.as_str()));
+    let path = named(header.path().map(|path| path.as_str()));
+    drop(header);
+    Some(Signal {
+        sender,
+        path,
+        interface,
+        member,
+        message,
+    })
+}
+
 impl Bus {
     fn open(which: Which, limit: Duration) -> io::Result<Bus> {
         let connection = within(limit, async {
@@ -87,7 +130,11 @@ impl Bus {
                 Which::Session => Connection::session().await,
             }
         })?;
-        Ok(Bus { connection, limit })
+        Ok(Bus {
+            connection,
+            which,
+            limit,
+        })
     }
 
     pub fn system() -> io::Result<Bus> {
@@ -179,5 +226,56 @@ impl Bus {
 
     pub fn has(&self, name: &str) -> io::Result<bool> {
         self.call(DAEMON, DAEMON_PATH, DAEMON, "NameHasOwner", &(name,))
+    }
+
+    pub fn watch(&self, service: &str) -> io::Result<Watch> {
+        let rule = MatchRule::builder()
+            .msg_type(Kind::Signal)
+            .sender(service)
+            .map_err(failed)?
+            .build()
+            .to_owned();
+        self.watch_rules(&[rule])
+    }
+
+    pub(crate) fn watch_rules(&self, rules: &[MatchRule<'static>]) -> io::Result<Watch> {
+        let bus = Bus::open(self.which, self.limit)?;
+        let mut stream = SelectAll::new();
+        for rule in rules {
+            stream.push(within(
+                self.limit,
+                MessageStream::for_match_rule(rule.clone(), &bus.connection, Some(QUEUED)),
+            )?);
+        }
+        Ok(Watch { bus, stream })
+    }
+}
+
+impl Watch {
+    pub fn bus(&self) -> &Bus {
+        &self.bus
+    }
+
+    pub fn wait(&mut self, limit: Duration) -> io::Result<Option<Signal>> {
+        zbus::block_on(async {
+            let mut timer = pin!(async_io::Timer::after(limit));
+            loop {
+                match select(self.stream.next(), timer.as_mut()).await {
+                    Either::Left((Some(Ok(message)), _)) => {
+                        if let Some(signal) = signal(message) {
+                            return Ok(Some(signal));
+                        }
+                    }
+                    Either::Left((Some(Err(error)), _)) => return Err(failed(error)),
+                    Either::Left((None, _)) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::ConnectionAborted,
+                            "the bus closed the connection",
+                        ));
+                    }
+                    Either::Right(_) => return Ok(None),
+                }
+            }
+        })
     }
 }
