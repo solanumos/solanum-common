@@ -76,6 +76,7 @@ enum Done {
     Leave,
     Call(Changed, String),
     Pick(usize),
+    Add,
 }
 
 fn console() -> bool {
@@ -703,8 +704,19 @@ impl Page {
                 self.at = self.at.min(lines[self.line].len());
                 Some(Done::Stay)
             }
+            KeyCode::Enter if adding => Some(Done::Add),
             _ => None,
         }
+    }
+
+    fn added(&mut self, at: usize, name: &str) -> Done {
+        let mut lines = parts(&self.rows[at].value);
+        let line = self.line.min(LINES - 1);
+        lines[line].push(name.to_string());
+        self.at = lines[line].len() - 1;
+        let row = &mut self.rows[at];
+        row.value = joined(&lines);
+        row.told(row.value.clone())
     }
 
     fn lines(&self, at: usize, focused: bool, width: usize) -> Vec<Line<'static>> {
@@ -780,7 +792,7 @@ impl Page {
                 Kind::Arrange(_)
                     if self.at >= parts(&row.value)[self.line.min(LINES - 1)].len() =>
                 {
-                    vec![pair("Left Right", "move")]
+                    vec![pair("Left Right", "move"), pair("Enter", "adds one")]
                 }
                 Kind::Arrange(_) => vec![
                     pair("Left Right", "move"),
@@ -982,6 +994,32 @@ impl Screen {
                                 if let Done::Call(changed, value) = row.told(value.clone()) {
                                     changed(&value, self);
                                 }
+                            }
+                        }
+                    }
+                }
+                Done::Add => {
+                    let Some(at) = page.current() else {
+                        continue;
+                    };
+                    let Kind::Arrange(names) = page.rows[at].kind.clone() else {
+                        continue;
+                    };
+                    let placed = parts(&page.rows[at].value).concat();
+                    let free: Vec<&(String, String)> = names
+                        .iter()
+                        .filter(|(name, _)| !placed.contains(name))
+                        .collect();
+                    if free.is_empty() {
+                        self.notice(&t("Every one is placed already", &[]));
+                        continue;
+                    }
+                    let labels: Vec<&str> = free.iter().map(|(_, label)| label.as_str()).collect();
+                    let title = page.rows[at].label.clone();
+                    if let Some(label) = self.choose(&title, &[], &labels)? {
+                        if let Some((name, _)) = free.iter().find(|(_, each)| *each == label) {
+                            if let Done::Call(changed, value) = page.added(at, name) {
+                                changed(&value, self);
                             }
                         }
                     }
