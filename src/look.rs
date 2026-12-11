@@ -26,7 +26,6 @@ type Heard = std::rc::Rc<dyn Fn(&str)>;
 type Hint = (String, String);
 
 pub fn start(app: &gtk::Application, name: &str) {
-    glib::unsetenv("GTK_THEME");
     let _ = NAME.set(name.to_string());
     if gtk::is_initialized_main_thread() {
         css::start(app, name);
