@@ -5,8 +5,10 @@ use std::io::{self, Write};
 use std::ops::RangeInclusive;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
-use std::process::{Command, ExitCode};
-use std::time::Duration;
+use std::process::{self, Command, ExitCode};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 
@@ -24,6 +26,9 @@ pub const TOO_LONG: i32 = 124;
 pub const DISMISSED: i32 = 126;
 pub const NOT_ALLOWED: i32 = 127;
 const WAITING: Duration = Duration::from_secs(60 * 60);
+const GRACE: Duration = Duration::from_secs(30);
+const ENDING: Duration = Duration::from_secs(3);
+const TICK: Duration = Duration::from_millis(100);
 const MOST: usize = 100;
 const LONGEST: usize = 4096;
 const SAFE_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
@@ -43,6 +48,9 @@ const RAISED: [libc::__rlimit_resource_t; 4] = [
 ];
 const VENDOR: &str = "SolanumOS";
 const VENDOR_URL: &str = "https://github.com/solanumos";
+
+static LATE: AtomicBool = AtomicBool::new(false);
+static TOLD: AtomicBool = AtomicBool::new(false);
 
 type Handler = Box<dyn Fn(&Call) -> Result<(), Box<dyn Error>>>;
 
@@ -76,6 +84,7 @@ struct Verb {
     takes: Option<RangeInclusive<usize>>,
     kept: bool,
     described: Option<(String, String)>,
+    limit: Duration,
     handler: Handler,
 }
 
@@ -269,6 +278,85 @@ fn refused(program: &str, why: &str) -> ExitCode {
     ExitCode::from(REFUSED as u8)
 }
 
+fn late(verb: &str, why: &str) -> ExitCode {
+    if !TOLD.swap(true, Ordering::SeqCst) {
+        events::send(&Event::new(Kind::Fail, &t(why, &[&verb])));
+    }
+    ExitCode::from(TOO_LONG as u8)
+}
+
+fn others() -> Vec<libc::pid_t> {
+    let me = process::id() as libc::pid_t;
+    let leader = unsafe { libc::getsid(0) } == me;
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let all: Vec<[libc::pid_t; 3]> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            let fields: Vec<&str> = stat.rsplit_once(") ")?.1.split_whitespace().collect();
+            let parent = fields.get(1)?.parse().ok()?;
+            let session = fields.get(3)?.parse().ok()?;
+            (fields[0] != "Z").then_some([pid, parent, session])
+        })
+        .collect();
+    let mut found = vec![me];
+    let mut before = 0;
+    while before < found.len() {
+        before = found.len();
+        for [pid, parent, session] in &all {
+            let ours = (leader && *session == me) || found.contains(parent);
+            if ours && !found.contains(pid) {
+                found.push(*pid);
+            }
+        }
+    }
+    found.retain(|pid| *pid != me);
+    found
+}
+
+fn end_others() -> bool {
+    for (signal, pause) in [(libc::SIGTERM, ENDING), (libc::SIGKILL, TICK * 10)] {
+        let found = others();
+        if found.is_empty() {
+            return true;
+        }
+        for pid in found {
+            unsafe { libc::kill(pid, signal) };
+        }
+        thread::sleep(pause);
+    }
+    others().is_empty()
+}
+
+fn watch(program: String, verb: String, limit: Duration) {
+    let _ = thread::Builder::new()
+        .name("deadline".to_string())
+        .spawn(move || {
+            thread::sleep(limit);
+            LATE.store(true, Ordering::SeqCst);
+            events::stop_here();
+            log::warn(format_args!("{program} {verb} reached its time limit"));
+            let mut end = Instant::now() + GRACE;
+            while Instant::now() < end {
+                if events::held() {
+                    end = Instant::now() + GRACE;
+                }
+                thread::sleep(TICK);
+            }
+            let why = if end_others() {
+                "%s reached its time limit, so it was stopped"
+            } else {
+                "%s reached its time limit, and what it started is still running"
+            };
+            log::error(format_args!("{program} {verb} didn't stop in time"));
+            let _ = late(&verb, why);
+            process::exit(TOO_LONG);
+        });
+}
+
 impl Helper {
     pub fn new(name: &str) -> Helper {
         Helper {
@@ -303,6 +391,7 @@ impl Helper {
             takes: None,
             kept: false,
             described: None,
+            limit: LIMIT,
             handler: Box::new(handler),
         });
         self
@@ -339,6 +428,13 @@ impl Helper {
     pub fn describe(mut self, description: &str, message: &str) -> Helper {
         if let Some(verb) = self.last("describe") {
             verb.described = Some((description.to_string(), message.to_string()));
+        }
+        self
+    }
+
+    pub fn within(mut self, limit: Duration) -> Helper {
+        if let Some(verb) = self.last("within") {
+            verb.limit = limit;
         }
         self
     }
@@ -522,6 +618,7 @@ impl Helper {
             verb.name,
             args.join(" ")
         ));
+        watch(program.clone(), verb.name.clone(), verb.limit);
         events::send(&Event::new(Kind::Busy, &self.told(&verb.action).0));
         let call = Call {
             verb: verb.name.clone(),
@@ -529,6 +626,13 @@ impl Helper {
             caller,
         };
         let done = (verb.handler)(&call);
+        if LATE.load(Ordering::SeqCst) {
+            log::warn(format_args!(
+                "{program} {} was stopped at its time limit",
+                call.verb
+            ));
+            return late(&call.verb, "%s reached its time limit, so it was stopped");
+        }
         match done {
             Ok(()) => {
                 log::info(format_args!("{program} {} is done", call.verb));

@@ -8,7 +8,7 @@ use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -27,6 +27,7 @@ const TICK: Duration = Duration::from_millis(100);
 
 static OUT: AtomicI32 = AtomicI32::new(1);
 static IN: AtomicI32 = AtomicI32::new(0);
+static HELD: AtomicUsize = AtomicUsize::new(0);
 static LISTENER: OnceLock<Listener> = OnceLock::new();
 static SPEAKING: Mutex<()> = Mutex::new(());
 
@@ -72,6 +73,9 @@ pub struct Ending {
     pub stopped: bool,
     pub errors: String,
 }
+
+#[derive(Debug)]
+pub struct Hold(());
 
 pub struct Events {
     events: Receiver<Event>,
@@ -291,6 +295,21 @@ impl fmt::Display for Ending {
 
 impl Error for Ending {}
 
+pub fn hold() -> Hold {
+    HELD.fetch_add(1, Ordering::SeqCst);
+    Hold(())
+}
+
+pub fn held() -> bool {
+    HELD.load(Ordering::SeqCst) > 0
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        HELD.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -461,6 +480,12 @@ pub fn ask(event: &Event) -> Answer {
 
 pub fn stopped() -> bool {
     locked(&listener().heard).stopped
+}
+
+pub(crate) fn stop_here() {
+    let listener = listener();
+    locked(&listener.heard).stopped = true;
+    listener.changed.notify_all();
 }
 
 pub fn relay(mut events: Events) -> Result<(), Ending> {
