@@ -342,3 +342,97 @@ calendar > grid > label:selected {
   background-color: var(--ink);
   color: var(--paper);
 }
+
+dropdown > button {
+  margin: 0;
+  padding: 4px 8px;
+  border: none;
+  background-color: transparent;
+  color: inherit;
+  box-shadow: inset 0 0 0 1px var(--soft);
+}
+
+dropdown > button:hover,
+dropdown > button:active,
+dropdown > button:checked {
+  background-color: transparent;
+  color: inherit;
+  box-shadow: inset 0 0 0 1px var(--ink);
+  transform: none;
+}
+
+dropdown arrow {
+  -gtk-icon-source: -gtk-icontheme("pan-down-symbolic");
+  -gtk-icon-size: 12px;
+  min-width: 12px;
+  min-height: 12px;
+  margin-left: 8px;
+}
+
+popover {
+  background-color: transparent;
+}
+
+popover > contents {
+  --ink: {{ fg }};
+  --paper: {{ bg }};
+  --soft: {{ fg-2 }};
+  padding: 4px;
+  background-color: {{ bg }};
+  color: {{ fg }};
+  box-shadow: inset 0 0 0 1px {{ fg }};
+}
+
+popover listview > row,
+popover modelbutton {
+  padding: 4px 8px;
+}
+
+popover listview > row:hover,
+popover listview > row:focus,
+popover modelbutton:hover,
+popover modelbutton:focus {
+  background-color: {{ fg }};
+  color: {{ bg }};
+}
+
+popover modelbutton:disabled {
+  color: {{ fg-2 }};
+}
+
+popover listview image {
+  -gtk-icon-size: 12px;
+  margin-left: 8px;
+}
+
+scrollbar slider {
+  min-width: 4px;
+  min-height: 24px;
+  background-color: {{ fg-2 }};
+}
+
+scrollbar.horizontal slider {
+  min-width: 24px;
+  min-height: 4px;
+}
+
+separator {
+  min-width: 1px;
+  min-height: 1px;
+  background-color: {{ line }};
+}
+
+tooltip {
+  padding: 4px 8px;
+  background-color: {{ bg }};
+  color: {{ fg }};
+  box-shadow: inset 0 0 0 1px {{ fg-2 }};
+}
+
+window.dialog {
+  box-shadow: inset 0 0 0 2px {{ fg }};
+}
+
+window.dialog > box {
+  padding: 24px;
+}
