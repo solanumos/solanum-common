@@ -6,6 +6,7 @@ pub mod paths;
 #[cfg(feature = "pixels")]
 pub mod pixels;
 pub mod run;
+pub mod status;
 pub mod sway;
 pub mod theme;
 pub mod words;
