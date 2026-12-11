@@ -35,6 +35,7 @@ pub struct Row {
     label: String,
     kind: Kind,
     value: String,
+    status: Option<Status>,
 }
 
 pub struct Page {
@@ -96,6 +97,12 @@ impl Status {
             "SKIP" => Some(Status::NotRun),
             _ => None,
         }
+    }
+
+    fn tag(self) -> String {
+        let word = self.caps();
+        let pad = 5usize.saturating_sub(word.chars().count());
+        format!("{} {word}{}", self.square(), " ".repeat(pad))
     }
 }
 
@@ -181,11 +188,17 @@ impl Row {
             label: label.to_string(),
             kind,
             value,
+            status: None,
         }
     }
 
     pub fn note(label: &str, detail: &str) -> Row {
         Row::build(label, Kind::Note, detail.to_string())
+    }
+
+    pub fn status(mut self, status: Option<Status>) -> Row {
+        self.status = status;
+        self
     }
 
     pub fn label(&self) -> &str {
@@ -288,18 +301,23 @@ impl Page {
         if let Kind::Heading = row.kind {
             return vec![Line::from(bold(cut(&row.label, width)))];
         }
+        let mark = row
+            .status
+            .map(|status| format!("{} ", status.tag()))
+            .unwrap_or_default();
         let value = row.shown();
-        let label = row.label.clone();
+        let label = format!("{mark}{}", row.label);
         let text = if value.is_empty() {
             label
         } else {
             format!("{label:<LABEL$} {value}")
         };
         let text = cut(&text, width.saturating_sub(3));
-        let first = if focused {
-            Line::from(vec![Span::raw(">"), inverted(format!(" {text} "))])
-        } else {
-            Line::from(format!("  {text}"))
+        let flip = focused || row.status == Some(Status::Fail);
+        let first = match (focused, flip) {
+            (true, _) => Line::from(vec![Span::raw(">"), inverted(format!(" {text} "))]),
+            (false, true) => Line::from(vec![Span::raw("  "), inverted(text)]),
+            _ => Line::from(format!("  {text}")),
         };
         vec![first]
     }
