@@ -1,3 +1,5 @@
+const SIZES: [usize; 6] = [13, 127, 1021, 8191, 16381, 32749];
+
 fn blank(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r')
 }
@@ -138,4 +140,72 @@ pub(crate) fn text(value: f64) -> String {
         return format!("{}", value as i64);
     }
     format!("{value:.0}")
+}
+
+fn integer(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    let first = *bytes.first()?;
+    if !first.is_ascii_digit() && first != b'-' {
+        return None;
+    }
+    if bytes.len() > 1 && (first == b'0' || bytes.starts_with(b"-0")) {
+        return None;
+    }
+    if bytes[1..].iter().any(|byte| !byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+fn hash(text: &str) -> usize {
+    let code = text.bytes().fold(0u32, |code, byte| {
+        (byte as i8 as i32 as u32).wrapping_add(code.wrapping_mul(65599))
+    });
+    code as usize
+}
+
+fn hashed(keys: &[&str]) -> Vec<String> {
+    let mut size = SIZES[0];
+    let mut buckets: Vec<Vec<&str>> = vec![Vec::new(); size];
+    let mut count = 0;
+    for &key in keys {
+        if buckets.iter().any(|bucket| bucket.contains(&key)) {
+            continue;
+        }
+        count += 1;
+        if count / size > 2 {
+            if let Some(&bigger) = SIZES.iter().find(|&&each| each > size) {
+                let mut grown: Vec<Vec<&str>> = vec![Vec::new(); bigger];
+                for old in &buckets {
+                    for &each in old {
+                        grown[hash(each) % bigger].insert(0, each);
+                    }
+                }
+                buckets = grown;
+                size = bigger;
+            }
+        }
+        buckets[hash(key) % size].insert(0, key);
+    }
+    buckets.concat().into_iter().map(String::from).collect()
+}
+
+pub(crate) fn order(keys: &[&str]) -> Vec<String> {
+    if keys.first().and_then(|first| integer(first)).is_none() {
+        return hashed(keys);
+    }
+    let words: Vec<&str> = keys
+        .iter()
+        .copied()
+        .filter(|key| integer(key).is_none())
+        .collect();
+    let mut numbers: Vec<(i64, &str)> = keys
+        .iter()
+        .filter_map(|key| integer(key).map(|number| (number, *key)))
+        .collect();
+    numbers.sort();
+    numbers.dedup();
+    let mut order = hashed(&words);
+    order.extend(numbers.into_iter().map(|(_, key)| key.to_string()));
+    order
 }
