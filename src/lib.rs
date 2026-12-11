@@ -1,3 +1,4 @@
+pub mod apt;
 mod awk;
 #[cfg(feature = "bus")]
 pub mod bus;
