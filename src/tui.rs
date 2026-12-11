@@ -14,6 +14,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use crate::awk;
 use crate::events;
 use crate::status::Status;
 use crate::words::t;
@@ -31,6 +32,8 @@ type Changed = Rc<dyn Fn(&str, &mut Screen)>;
 enum Kind {
     Heading,
     Toggle,
+    Choice(Vec<(String, String)>),
+    Slider { min: f64, max: f64, step: f64 },
     Button,
     Note,
 }
@@ -42,6 +45,7 @@ pub struct Row {
     value: String,
     help: String,
     words: String,
+    unit: String,
     status: Option<Status>,
     changed: Option<Changed>,
 }
@@ -63,6 +67,7 @@ enum Done {
     Stay,
     Leave,
     Call(Changed, String),
+    Pick(usize),
 }
 
 fn console() -> bool {
@@ -147,6 +152,20 @@ fn yes(on: bool) -> String {
     String::from(if on { "yes" } else { "no" })
 }
 
+fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(value, label)| (value.to_string(), label.to_string()))
+        .collect()
+}
+
+fn named<'a>(pairs: &'a [(String, String)], value: &'a str) -> &'a str {
+    pairs
+        .iter()
+        .find(|(each, _)| each == value)
+        .map_or(value, |(_, label)| label.as_str())
+}
+
 fn cut(text: &str, room: usize) -> String {
     if text.chars().count() <= room {
         return text.to_string();
@@ -205,6 +224,7 @@ impl Row {
             value,
             help: String::new(),
             words: label.to_lowercase(),
+            unit: String::new(),
             status: None,
             changed: None,
         }
@@ -212,6 +232,18 @@ impl Row {
 
     pub fn toggle(label: &str, on: bool) -> Row {
         Row::build(label, Kind::Toggle, yes(on))
+    }
+
+    pub fn choice(label: &str, choices: &[(&str, &str)], value: &str) -> Row {
+        Row::build(label, Kind::Choice(owned(choices)), value.to_string())
+    }
+
+    pub fn slider(label: &str, min: f64, max: f64, step: f64, value: f64) -> Row {
+        let step = if step > 0.0 { step } else { 1.0 };
+        let max = if max > min { max } else { min + step };
+        let mut row = Row::build(label, Kind::Slider { min, max, step }, String::new());
+        row.value = awk::text(row.snapped(value));
+        row
     }
 
     pub fn button(label: &str, press: &str) -> Row {
@@ -236,6 +268,11 @@ impl Row {
         self
     }
 
+    pub fn unit(mut self, unit: &str) -> Row {
+        self.unit = unit.to_string();
+        self
+    }
+
     pub fn status(mut self, status: Option<Status>) -> Row {
         self.status = status;
         self
@@ -254,6 +291,15 @@ impl Row {
         &self.value
     }
 
+    fn snapped(&self, value: f64) -> f64 {
+        let Kind::Slider { min, max, step } = self.kind else {
+            return value;
+        };
+        let value = if value.is_finite() { value } else { min };
+        let value = min + ((value - min) / step).round() * step;
+        (value.clamp(min, max) * 100.0).round() / 100.0
+    }
+
     fn selectable(&self) -> bool {
         !matches!(self.kind, Kind::Heading)
     }
@@ -265,6 +311,29 @@ impl Row {
     fn shown(&self) -> String {
         match &self.kind {
             Kind::Toggle => t(if self.value == "yes" { "On" } else { "Off" }, &[]),
+            Kind::Choice(choices) => format!("‹ {} ›", named(choices, &self.value)),
+            Kind::Slider { min, max, .. } => {
+                let reading = awk::text(awk::value(&self.value));
+                let reading = if self.unit.is_empty() {
+                    reading
+                } else {
+                    format!("{reading} {}", self.unit)
+                };
+                let span = (max - min).max(f64::EPSILON);
+                let filled = ((awk::value(&self.value) - min) / span * 10.0)
+                    .round()
+                    .clamp(0.0, 10.0);
+                let (full, empty) = if console() {
+                    ("█", "░")
+                } else {
+                    ("■", "□")
+                };
+                format!(
+                    "{}{} {reading}",
+                    full.repeat(filled as usize),
+                    empty.repeat(10 - filled as usize)
+                )
+            }
             Kind::Button => format!("[ {} ]", self.value),
             Kind::Heading => String::new(),
             Kind::Note => self.value.clone(),
@@ -364,6 +433,8 @@ impl Page {
             }
             KeyCode::Enter => return self.activate(),
             KeyCode::Char(' ') => return self.space(),
+            KeyCode::Left => return self.across(-1),
+            KeyCode::Right => return self.across(1),
             _ => {}
         }
         if let Some(letter) = typed(&key) {
@@ -381,6 +452,7 @@ impl Page {
         let row = &self.rows[at];
         match &row.kind {
             Kind::Toggle => self.flip(at),
+            Kind::Choice(_) => Done::Pick(at),
             Kind::Button => row.told(row.value.clone()),
             _ => Done::Stay,
         }
@@ -393,6 +465,7 @@ impl Page {
         match &self.rows[at].kind {
             Kind::Toggle => self.flip(at),
             Kind::Button => self.rows[at].told(self.rows[at].value.clone()),
+            Kind::Choice(_) => self.across(1),
             _ => Done::Stay,
         }
     }
@@ -400,6 +473,33 @@ impl Page {
     fn flip(&mut self, at: usize) -> Done {
         let row = &mut self.rows[at];
         row.value = yes(row.value != "yes");
+        row.told(row.value.clone())
+    }
+
+    fn across(&mut self, direction: i32) -> Done {
+        let Some(at) = self.current() else {
+            return Done::Stay;
+        };
+        let row = &mut self.rows[at];
+        match &row.kind {
+            Kind::Choice(choices) if !choices.is_empty() => {
+                let count = choices.len() as i32;
+                let next = match choices.iter().position(|(value, _)| *value == row.value) {
+                    Some(now) => (now as i32 + direction).rem_euclid(count),
+                    None => 0,
+                };
+                row.value = choices[next as usize].0.clone();
+            }
+            Kind::Slider { step, .. } => {
+                let next = row.snapped(awk::value(&row.value) + f64::from(direction) * step);
+                let next = awk::text(next);
+                if next == row.value {
+                    return Done::Stay;
+                }
+                row.value = next;
+            }
+            _ => return Done::Stay,
+        }
         row.told(row.value.clone())
     }
 
@@ -434,6 +534,8 @@ impl Page {
         let mut keys = match self.current().map(|at| &self.rows[at]) {
             Some(row) => match &row.kind {
                 Kind::Toggle => vec![pair("Space", "flips")],
+                Kind::Choice(_) => vec![pair("Left Right", "change"), pair("Enter", "chooses")],
+                Kind::Slider { .. } => vec![pair("Left Right", "change")],
                 Kind::Button => vec![format!("Enter {}", row.value.to_lowercase())],
                 Kind::Heading | Kind::Note => Vec::new(),
             },
@@ -609,6 +711,25 @@ impl Screen {
                 Done::Stay => {}
                 Done::Leave => return Ok(()),
                 Done::Call(changed, value) => changed(&value, self),
+                Done::Pick(at) => {
+                    let Kind::Choice(choices) = page.rows[at].kind.clone() else {
+                        continue;
+                    };
+                    let labels: Vec<&str> =
+                        choices.iter().map(|(_, label)| label.as_str()).collect();
+                    let title = page.rows[at].label.clone();
+                    if let Some(label) = self.choose(&title, &[], &labels)? {
+                        if let Some((value, _)) = choices.iter().find(|(_, each)| *each == label) {
+                            let row = &mut page.rows[at];
+                            if row.value != *value {
+                                row.value = value.clone();
+                                if let Done::Call(changed, value) = row.told(value.clone()) {
+                                    changed(&value, self);
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
