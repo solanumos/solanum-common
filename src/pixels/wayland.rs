@@ -15,6 +15,9 @@ use smithay_client_toolkit::reexports::client::protocol::wl_seat::WlSeat;
 use smithay_client_toolkit::reexports::client::protocol::wl_shm;
 use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
 use smithay_client_toolkit::reexports::client::{Connection, Dispatch, QueueHandle, delegate_noop};
+use smithay_client_toolkit::reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
+    Shape, WpCursorShapeDeviceV1,
+};
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::{
     self, WpFractionalScaleV1,
@@ -25,6 +28,7 @@ use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::keyboard::{
     KeyEvent, KeyboardHandler, Keysym, Modifiers as Held, RepeatInfo,
 };
+use smithay_client_toolkit::seat::pointer::cursor_shape::CursorShapeManager;
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::session_lock::{
@@ -325,10 +329,11 @@ struct State<P: Program> {
     lock: Option<SessionLock>,
     viewporter: Option<WpViewporter>,
     fractions: Option<WpFractionalScaleManagerV1>,
+    cursors: Option<CursorShapeManager>,
     shown: Vec<Shown>,
     screens: Vec<(WlOutput, Screen, Vec<Surface>)>,
     keyboards: Vec<(WlSeat, WlKeyboard)>,
-    pointers: Vec<(WlSeat, WlPointer)>,
+    pointers: Vec<(WlSeat, WlPointer, Option<WpCursorShapeDeviceV1>)>,
     modifiers: Modifiers,
     repeat: Option<(Duration, Duration)>,
     repeating: Option<Repeating>,
@@ -383,6 +388,7 @@ fn run<P: Program>(program: P, name: &str, locking: bool) -> io::Result<()> {
         Some(_) => globals.bind(&qh, 1..=1, ()).ok(),
         None => None,
     };
+    let cursors = CursorShapeManager::bind(&globals, &qh).ok();
     let mut state = State {
         program,
         name: name.to_string(),
@@ -398,6 +404,7 @@ fn run<P: Program>(program: P, name: &str, locking: bool) -> io::Result<()> {
         lock,
         viewporter,
         fractions,
+        cursors,
         shown: Vec::new(),
         screens: Vec::new(),
         keyboards: Vec::new(),
@@ -765,9 +772,23 @@ impl<P: Program> State<P> {
     }
 
     fn drop_pointer(&mut self, seat: &WlSeat) {
-        if let Some(at) = self.pointers.iter().position(|(each, _)| each == seat) {
-            let (_, pointer) = self.pointers.remove(at);
+        if let Some(at) = self.pointers.iter().position(|(each, _, _)| each == seat) {
+            let (_, pointer, shape) = self.pointers.remove(at);
+            if let Some(shape) = shape {
+                shape.destroy();
+            }
             pointer.release();
+        }
+    }
+
+    fn point(&self, pointer: &WlPointer, serial: u32) {
+        let shape = self
+            .pointers
+            .iter()
+            .find(|(_, each, _)| each == pointer)
+            .and_then(|(_, _, shape)| shape.as_ref());
+        if let Some(shape) = shape {
+            shape.set_shape(serial, Shape::Default);
         }
     }
 
@@ -931,10 +952,16 @@ impl<P: Program> SeatHandler for State<P> {
                 Err(error) => log::warn(format_args!("no keys can be read: {error}")),
             }
         }
-        let pointer = self.pointers.iter().any(|(each, _)| *each == seat);
+        let pointer = self.pointers.iter().any(|(each, _, _)| *each == seat);
         if capability == Capability::Pointer && !pointer {
             match self.seats.get_pointer(qh, &seat) {
-                Ok(pointer) => self.pointers.push((seat, pointer)),
+                Ok(pointer) => {
+                    let shape = self
+                        .cursors
+                        .as_ref()
+                        .map(|cursors| cursors.get_shape_device(&pointer, qh));
+                    self.pointers.push((seat, pointer, shape));
+                }
                 Err(error) => log::warn(format_args!("no pointer can be read: {error}")),
             }
         }
@@ -1058,10 +1085,13 @@ impl<P: Program> PointerHandler for State<P> {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlPointer,
+        pointer: &WlPointer,
         events: &[PointerEvent],
     ) {
         for event in events {
+            if let PointerEventKind::Enter { serial } = event.kind {
+                self.point(pointer, serial);
+            }
             let Some(index) = self.find(&event.surface) else {
                 continue;
             };
