@@ -43,6 +43,16 @@ pub(crate) fn named(name: &str) -> bool {
             .all(|letter| letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == '-')
 }
 
+pub(crate) fn owner(file: &File) -> io::Result<Option<i32>> {
+    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+    lock.l_type = libc::F_WRLCK as libc::c_short;
+    lock.l_whence = libc::SEEK_SET as libc::c_short;
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_GETLK, &mut lock) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((lock.l_type != libc::F_UNLCK as libc::c_short).then_some(lock.l_pid))
+}
+
 fn take(file: &File) -> io::Result<bool> {
     let mut lock: libc::flock = unsafe { std::mem::zeroed() };
     lock.l_type = libc::F_WRLCK as libc::c_short;
@@ -138,6 +148,14 @@ pub fn changing(name: &str) -> Result<Held, Busy> {
     let text = format!("{name}\n{}\n{since}\n", std::process::id());
     crate::fs::install(Path::new(NOTE), text.as_bytes(), 0o644).map_err(Busy::Failed)?;
     Ok(Held { _file: file })
+}
+
+pub fn holder() -> Option<Holder> {
+    match open(false) {
+        Ok(file) => owner(&file).ok()?.map(|_| noted()),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => note(),
+        Err(_) => None,
+    }
 }
 
 impl Drop for Held {
