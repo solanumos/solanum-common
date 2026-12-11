@@ -432,6 +432,9 @@ fn run<P: Program>(program: P, name: &str, locking: bool) -> io::Result<()> {
     }
     match state.failure.take() {
         Some(failure) => Err(io::Error::other(failure)),
+        None if locking && !state.unlocked => Err(io::Error::other(
+            "the lock ended with the session still locked",
+        )),
         None => Ok(()),
     }
 }
