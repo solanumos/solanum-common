@@ -16,9 +16,12 @@ use gtk4 as gtk;
 
 use super::frame::{Page, WeakPage};
 use super::marks::{Mark, told};
-use super::{Heard, Hint, Weakly, caption};
+use super::{Heard, Hint, Weakly, caption, said};
 use crate::log;
 use crate::status::Status;
+use crate::words::t;
+
+type Marked = Rc<dyn Fn(bool)>;
 
 trait Control {
     fn set(&self, value: &str) -> Option<String>;
@@ -57,6 +60,7 @@ mod imp {
         fn dispose(&self) {
             if let Some(state) = self.state.get() {
                 state.changed.take();
+                state.marked.take();
             }
         }
     }
@@ -82,6 +86,8 @@ struct State {
     words: RefCell<String>,
     heading: RefCell<Option<Rc<str>>>,
     page: RefCell<WeakPage>,
+    check: OnceCell<gtk::CheckButton>,
+    marked: RefCell<Option<Marked>>,
     quiet: Cell<bool>,
 }
 
@@ -133,6 +139,8 @@ impl Row {
             words: RefCell::new(label.to_lowercase()),
             heading: RefCell::default(),
             page: RefCell::default(),
+            check: OnceCell::new(),
+            marked: RefCell::default(),
             quiet: Cell::new(false),
         };
         let _ = row.imp().state.set(state);
@@ -206,6 +214,45 @@ impl Row {
     pub fn on_change(self, changed: impl Fn(&str) + 'static) -> Row {
         self.state().changed.replace(Some(Rc::new(changed)));
         self
+    }
+
+    pub fn markable(self, marked: impl Fn(bool) + 'static) -> Row {
+        let check = gtk::CheckButton::builder().focusable(false).build();
+        self.labels(&check);
+        let weak = self.downgrade();
+        check.connect_toggled(move |check| weak.with(|row| row.flipped(check.is_active())));
+        let line = self.child().and_then(|column| column.first_child());
+        if let Some(line) = line.and_downcast::<gtk::Box>() {
+            line.prepend(&check);
+        }
+        let _ = self.state().check.set(check);
+        self.state().marked.replace(Some(Rc::new(marked)));
+        self
+    }
+
+    pub fn marked(&self) -> bool {
+        self.state()
+            .check
+            .get()
+            .is_some_and(|check| check.is_active())
+    }
+
+    pub fn set_marked(&self, marked: bool) {
+        if let Some(check) = self.state().check.get() {
+            self.quietly(|| check.set_active(marked));
+        }
+    }
+
+    fn flipped(&self, marked: bool) {
+        let state = self.state();
+        if state.quiet.get() {
+            return;
+        }
+        self.say(&t(if marked { "Marked" } else { "Not marked" }, &[]));
+        let heard = state.marked.borrow().clone();
+        if let Some(heard) = heard {
+            heard(marked);
+        }
     }
 
     pub fn page(&self) -> Option<Page> {
@@ -294,11 +341,26 @@ impl Row {
 
     pub(super) fn pressed(&self, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
         let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
-        self.focus_child().is_none() && self.state().control.key(self, key, shift)
+        if self.focus_child().is_some() {
+            return false;
+        }
+        match self.state().check.get() {
+            Some(check) if key == gdk::Key::space => {
+                check.set_active(!check.is_active());
+                true
+            }
+            _ => self.state().control.key(self, key, shift),
+        }
     }
 
     pub(super) fn hints(&self, editing: bool) -> Vec<Hint> {
-        self.state().control.hints(editing)
+        let marking = self.state().check.get().is_some() && !editing;
+        let own = self.state().control.hints(editing);
+        if marking {
+            [said(&[("Space", "mark")]), own].concat()
+        } else {
+            own
+        }
     }
 
     pub(super) fn matches(&self, words: &[String], page: &str) -> bool {
@@ -320,6 +382,7 @@ impl Row {
     pub(super) fn release(&self) {
         let state = self.state();
         state.changed.take();
+        state.marked.take();
         state.page.take();
     }
 }
