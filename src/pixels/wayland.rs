@@ -14,11 +14,15 @@ use smithay_client_toolkit::reexports::client::protocol::wl_pointer::WlPointer;
 use smithay_client_toolkit::reexports::client::protocol::wl_seat::WlSeat;
 use smithay_client_toolkit::reexports::client::protocol::wl_shm;
 use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
-use smithay_client_toolkit::reexports::client::{Connection, QueueHandle};
-use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
-use smithay_client_toolkit::seat::keyboard::{
-    KeyEvent, KeyboardHandler, Keysym, Modifiers as Held,
+use smithay_client_toolkit::reexports::client::{Connection, Dispatch, QueueHandle, delegate_noop};
+use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
+use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::{
+    self, WpFractionalScaleV1,
 };
+use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport;
+use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
+use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
+use smithay_client_toolkit::seat::keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers as Held};
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::session_lock::{
@@ -279,10 +283,23 @@ struct Shown {
     wanted: (u32, u32),
     size: (u32, u32),
     scale: f64,
+    viewport: Option<WpViewport>,
+    fraction: Option<WpFractionalScaleV1>,
     buffer: Option<Buffer>,
     configured: bool,
     waiting: bool,
     dirty: bool,
+}
+
+impl Drop for Shown {
+    fn drop(&mut self) {
+        if let Some(viewport) = &self.viewport {
+            viewport.destroy();
+        }
+        if let Some(fraction) = &self.fraction {
+            fraction.destroy();
+        }
+    }
 }
 
 struct State<P: Program> {
@@ -298,6 +315,8 @@ struct State<P: Program> {
     pool: SlotPool,
     layers: Option<LayerShell>,
     lock: Option<SessionLock>,
+    viewporter: Option<WpViewporter>,
+    fractions: Option<WpFractionalScaleManagerV1>,
     shown: Vec<Shown>,
     screens: Vec<(WlOutput, Screen, Vec<Surface>)>,
     keyboard: Option<WlKeyboard>,
@@ -349,6 +368,11 @@ fn run<P: Program>(program: P, name: &str, locking: bool) -> io::Result<()> {
         let layers = LayerShell::bind(&globals, &qh).map_err(failed)?;
         (Some(layers), None)
     };
+    let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
+    let fractions = match viewporter {
+        Some(_) => globals.bind(&qh, 1..=1, ()).ok(),
+        None => None,
+    };
     let mut state = State {
         program,
         name: name.to_string(),
@@ -362,6 +386,8 @@ fn run<P: Program>(program: P, name: &str, locking: bool) -> io::Result<()> {
         pool,
         layers,
         lock,
+        viewporter,
+        fractions,
         shown: Vec::new(),
         screens: Vec::new(),
         keyboard: None,
@@ -569,6 +595,15 @@ impl<P: Program> State<P> {
     }
 
     fn add(&mut self, kind: Kind, output: &WlOutput, place: Place, wanted: (u32, u32), scale: f64) {
+        let surface = kind.surface().clone();
+        let viewport = self
+            .viewporter
+            .as_ref()
+            .map(|viewporter| viewporter.get_viewport(&surface, &self.qh, ()));
+        let fraction = self
+            .fractions
+            .as_ref()
+            .map(|fractions| fractions.get_fractional_scale(&surface, &self.qh, surface.clone()));
         self.shown.push(Shown {
             place,
             output: output.clone(),
@@ -576,6 +611,8 @@ impl<P: Program> State<P> {
             wanted,
             size: (0, 0),
             scale,
+            viewport,
+            fraction,
             buffer: None,
             configured: false,
             waiting: false,
@@ -648,7 +685,10 @@ impl<P: Program> State<P> {
             }
         }
         let surface = shown.kind.surface();
-        surface.set_buffer_scale(shown.scale as i32);
+        match &shown.viewport {
+            Some(viewport) => viewport.set_destination(width, height),
+            None => surface.set_buffer_scale(shown.scale as i32),
+        }
         surface.damage_buffer(0, 0, columns, rows);
         surface.frame(qh, surface.clone());
         if buffer.attach_to(surface).is_err() {
@@ -686,7 +726,9 @@ impl<P: Program> CompositorHandler for State<P> {
         factor: i32,
     ) {
         if let Some(index) = self.find(surface) {
-            self.rescale(index, f64::from(factor.max(1)));
+            if self.shown[index].fraction.is_none() {
+                self.rescale(index, f64::from(factor.max(1)));
+            }
         }
     }
 
@@ -975,6 +1017,26 @@ impl<P: Program> ProvidesRegistryState for State<P> {
     registry_handlers!(OutputState, SeatState);
 }
 
+impl<P: Program> Dispatch<WpFractionalScaleV1, WlSurface> for State<P> {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        surface: &WlSurface,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            if let Some(index) = state.find(surface) {
+                state.rescale(index, f64::from(scale) / 120.0);
+            }
+        }
+    }
+}
+
+delegate_noop!(@<P: Program> State<P>: WpFractionalScaleManagerV1);
+delegate_noop!(@<P: Program> State<P>: WpViewporter);
+delegate_noop!(@<P: Program> State<P>: WpViewport);
 delegate_compositor!(@<P: Program> State<P>);
 delegate_output!(@<P: Program> State<P>);
 delegate_shm!(@<P: Program> State<P>);
