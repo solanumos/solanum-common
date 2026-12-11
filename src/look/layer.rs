@@ -1,5 +1,8 @@
-use gtk::gdk;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use gtk::prelude::*;
+use gtk::{gdk, glib};
 use gtk4 as gtk;
 use gtk4_layer_shell::{KeyboardMode, LayerShell};
 
@@ -133,15 +136,29 @@ pub(super) fn above(parent: &gtk::Window, window: &gtk::Window) {
 }
 
 fn nudge(window: &gtk::Window) {
-    window.connect_realize(|window| {
-        if let Some(surface) = window.surface() {
-            surface.connect_enter_monitor(|_, _| {
-                std::thread::spawn(|| {
-                    if let Ok(mut sway) = Sway::connect() {
-                        let _ = sway.run(NUDGE);
-                    }
-                });
+    let waiting: Rc<RefCell<Option<gtk::TickCallbackId>>> = Rc::default();
+    let pending = waiting.clone();
+    window.connect_map(move |window| {
+        let frames = Cell::new(0);
+        let tick = window.add_tick_callback(move |_, _| {
+            frames.set(frames.get() + 1);
+            if frames.get() < 2 {
+                return glib::ControlFlow::Continue;
+            }
+            std::thread::spawn(|| {
+                if let Ok(mut sway) = Sway::connect() {
+                    let _ = sway.run(NUDGE);
+                }
             });
+            glib::ControlFlow::Break
+        });
+        if let Some(old) = pending.replace(Some(tick)) {
+            old.remove();
+        }
+    });
+    window.connect_unmap(move |_| {
+        if let Some(tick) = waiting.take() {
+            tick.remove();
         }
     });
 }
