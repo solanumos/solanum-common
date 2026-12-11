@@ -33,6 +33,7 @@ fn ask(
         .property("title", text)
         .build();
     window.add_css_class("dialog");
+    super::layer::above(parent.as_ref(), &window);
     let done: Done = Rc::new(RefCell::new(Some(Box::new(done))));
     let question = caption(text, "question");
     question.set_max_width_chars(48);

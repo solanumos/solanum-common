@@ -103,3 +103,25 @@ pub fn reserve(window: &impl IsA<gtk::Window>, room: bool) {
         window.set_exclusive_zone(0);
     }
 }
+
+pub(super) fn above(parent: &gtk::Window, window: &gtk::Window) {
+    use gtk4_layer_shell::Layer as Level;
+    if !parent.is_layer_window() {
+        return;
+    }
+    window.init_layer_shell();
+    window.set_namespace(&format!("solanum-{}", super::name()));
+    let level = parent.layer();
+    window.set_layer(if level == Level::Overlay {
+        Level::Overlay
+    } else {
+        Level::Top
+    });
+    window.set_keyboard_mode(KeyboardMode::Exclusive);
+    let shown = parent
+        .surface()
+        .and_then(|surface| surface.display().monitor_at_surface(&surface));
+    if let Some(monitor) = parent.monitor().or(shown) {
+        window.set_monitor(&monitor);
+    }
+}
