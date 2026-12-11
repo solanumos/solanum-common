@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{cairo, glib};
@@ -9,6 +10,7 @@ use crate::status::Status;
 use crate::words::t;
 
 const SIZE: i32 = 11;
+const TICK: Duration = Duration::from_millis(120);
 
 fn word(status: Status) -> String {
     match status {
@@ -47,6 +49,8 @@ pub struct Mark {
     pattern: gtk::DrawingArea,
     word: gtk::Label,
     status: Rc<Cell<Status>>,
+    phase: Rc<Cell<i32>>,
+    ticking: Rc<Cell<bool>>,
 }
 
 fn paint(area: &gtk::DrawingArea, cr: &cairo::Context) {
@@ -88,13 +92,15 @@ impl Mark {
             pattern,
             word,
             status: Rc::new(Cell::new(status)),
+            phase: Rc::default(),
+            ticking: Rc::default(),
         };
-        let shown = mark.status.clone();
+        let (shown, phase) = (mark.status.clone(), mark.phase.clone());
         mark.pattern.set_draw_func(move |area, cr, _, _| {
             paint(area, cr);
             for y in 0..SIZE {
                 for x in 0..SIZE {
-                    if lit(shown.get(), x, y, 0) {
+                    if lit(shown.get(), x, y, phase.get()) {
                         cr.rectangle(x.into(), y.into(), 1.0, 1.0);
                     }
                 }
@@ -110,7 +116,37 @@ impl Mark {
         self.word.set_text(&word(status));
         self.root
             .update_property(&[gtk::accessible::Property::Label(&told(status))]);
+        if status == Status::Running {
+            self.tick();
+        }
         self.pattern.queue_draw();
+    }
+
+    fn tick(&self) {
+        let moving =
+            gtk::Settings::default().is_none_or(|settings| settings.is_gtk_enable_animations());
+        if !moving || self.ticking.replace(true) {
+            return;
+        }
+        let (status, phase, ticking) = (
+            self.status.clone(),
+            self.phase.clone(),
+            self.ticking.clone(),
+        );
+        let area = self.pattern.downgrade();
+        glib::timeout_add_local(TICK, move || {
+            match area.upgrade().filter(|_| status.get() == Status::Running) {
+                Some(area) => {
+                    phase.set(1 - phase.get());
+                    area.queue_draw();
+                    glib::ControlFlow::Continue
+                }
+                None => {
+                    ticking.set(false);
+                    glib::ControlFlow::Break
+                }
+            }
+        });
     }
 
     pub fn status(&self) -> Status {
