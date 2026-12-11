@@ -199,12 +199,20 @@ impl Limit {
             }
             let now = Instant::now();
             let until = match (gone, ended) {
-                (Some(at), _) => {
-                    if (stdout.is_none() && stderr.is_none()) || now >= at + DRAIN {
+                (Some(_), _) if stdout.is_none() && stderr.is_none() => break,
+                (Some(at), Some(term)) => {
+                    let last = (at + DRAIN).max(term + GRACE);
+                    if now >= last {
                         break;
                     }
-                    at + DRAIN
+                    last
                 }
+                (Some(at), None) if now >= at + DRAIN => {
+                    group(pid, libc::SIGTERM);
+                    ended = Some(now);
+                    now + GRACE
+                }
+                (Some(at), None) => at + DRAIN,
                 (None, None) if now >= deadline => {
                     output.timed_out = true;
                     group(pid, libc::SIGTERM);
