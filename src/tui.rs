@@ -285,6 +285,55 @@ impl Screen {
         Ok(self.choose(title, lines, &[yes])?.as_deref() == Some(yes))
     }
 
+    fn field(&mut self, title: &str, value: &str, secret: bool) -> io::Result<Option<String>> {
+        let mut text = value.to_string();
+        loop {
+            let keys = vec![
+                t("Type", &[]),
+                format!("Enter {}", t("goes on", &[])),
+                format!("Esc {}", t("goes back", &[])),
+            ];
+            let shown = if secret {
+                "*".repeat(text.chars().count())
+            } else {
+                text.clone()
+            };
+            self.paint(|area| {
+                let width = area.width as usize;
+                let height = area.height as usize;
+                let mut lines = vec![
+                    Line::from(bold(cut(title, width))),
+                    Line::default(),
+                    Line::from(format!("  {}_", tail(&shown, width.saturating_sub(4)))),
+                ];
+                lines.extend((lines.len()..height.saturating_sub(1)).map(|_| Line::default()));
+                lines.push(hints(&keys));
+                lines
+            })?;
+            let Some(key) = self.key(None)? else {
+                continue;
+            };
+            match key.code {
+                KeyCode::Esc => return Ok(None),
+                _ if control(&key, 'c') => return Ok(None),
+                KeyCode::Enter => return Ok(Some(text)),
+                KeyCode::Backspace => {
+                    text.pop();
+                }
+                _ if control(&key, 'u') => text.clear(),
+                _ => text.extend(typed(&key)),
+            }
+        }
+    }
+
+    pub fn input(&mut self, title: &str, value: &str) -> io::Result<Option<String>> {
+        self.field(title, value, false)
+    }
+
+    pub fn password(&mut self, title: &str) -> io::Result<Option<String>> {
+        self.field(title, "", true)
+    }
+
     pub fn view(&mut self, title: &str, lines: &[String]) -> io::Result<()> {
         let mut top = 0usize;
         loop {
@@ -325,6 +374,15 @@ impl Screen {
             }
         }
     }
+}
+
+fn tail(text: &str, room: usize) -> String {
+    let count = text.chars().count();
+    if count <= room || room < 2 {
+        return text.to_string();
+    }
+    let kept: String = text.chars().skip(count - (room - 1)).collect();
+    format!("…{kept}")
 }
 
 impl Drop for Screen {
