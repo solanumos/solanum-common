@@ -43,13 +43,20 @@ fn languages() -> Vec<String> {
     let wanted = wanted();
     let mut names = Vec::new();
     for language in wanted {
+        if language == "C" || language == "POSIX" {
+            break;
+        }
         let short = language.split('_').next().unwrap_or("").to_string();
+        let english = short == "en";
         for name in [language, short] {
             let plain =
                 !name.is_empty() && !name.contains(['/', '\\']) && name != "." && name != "..";
             if plain && !names.contains(&name) {
                 names.push(name);
             }
+        }
+        if english {
+            break;
         }
     }
     names
