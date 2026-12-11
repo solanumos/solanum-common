@@ -14,6 +14,7 @@ use zbus::zvariant::{DynamicType, OwnedValue, Type, Value};
 use zbus::{Connection, MatchRule, Message, MessageStream, Proxy};
 
 pub mod logind;
+pub mod profiles;
 pub mod upower;
 
 pub const LIMIT: Duration = Duration::from_secs(5);
