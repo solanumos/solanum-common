@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 use std::ffi::CStr;
 use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -58,8 +60,24 @@ pub struct Plan {
     pub refused: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Downloading,
+    Unpacking,
+    SettingUp,
+    Removing,
+}
+
+#[derive(Default)]
+struct Progress {
+    step: Option<Step>,
+    done: u64,
+    last: String,
+}
+
 struct Heard<'a> {
     lines: [Lines; 3],
+    progress: Progress,
     errors: Vec<String>,
     each: &'a mut dyn FnMut(Event),
     stopped: &'a dyn Fn() -> bool,
@@ -462,10 +480,20 @@ impl Run {
     }
 
     fn apt(&self, each: &mut dyn FnMut(Event), stopped: &dyn Fn() -> bool) -> Ending {
-        let mut args: Vec<String> = Vec::new();
+        let mut ends = [0 as libc::c_int; 2];
+        if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            let error = io::Error::last_os_error().to_string();
+            each(Event::new(
+                Kind::Fail,
+                &t("%s can't start: %s", &[&"apt-get", &error]),
+            ));
+            return ending(FAILED);
+        }
+        let status = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        let mut args = vec!["-o".to_string(), format!("APT::Status-Fd={}", ends[1])];
         args.extend(OPTIONS.iter().map(|option| option.to_string()));
         args.extend(self.args());
-        let ending = self.follow("apt-get", &args, self.limit, each, stopped);
+        let ending = self.follow("apt-get", &args, self.limit, Some(status), each, stopped);
         if ending.ok() {
             return ending;
         }
@@ -491,6 +519,7 @@ impl Run {
         program: &str,
         args: &[String],
         limit: Duration,
+        status: Option<(OwnedFd, OwnedFd)>,
         each: &mut dyn FnMut(Event),
         stopped: &dyn Fn() -> bool,
     ) -> Ending {
@@ -498,9 +527,21 @@ impl Run {
         for (key, value) in QUIET {
             runner = runner.env(key, value);
         }
+        let (reading, writing) = status.unzip();
         let (name, args) = self.program(program, args);
         let mut command = runner.command(&name, &args);
+        if let Some(fd) = writing.as_ref().map(AsRawFd::as_raw_fd) {
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
         let spawned = command.spawn();
+        drop(writing);
         let child = match spawned {
             Ok(child) => child,
             Err(error) => {
@@ -513,17 +554,20 @@ impl Run {
         };
         let mut heard = Heard {
             lines: Default::default(),
+            progress: Progress::default(),
             errors: Vec::new(),
             each,
             stopped,
         };
-        let ended = runner.follow(child, None, &mut heard).unwrap_or_default();
+        let ended = runner
+            .follow(child, reading, &mut heard)
+            .unwrap_or_default();
         for pipe in 0..3 {
             let mut found = Vec::new();
             heard.lines[pipe]
                 .end(&mut |line| found.push(String::from_utf8_lossy(line).into_owned()));
             for line in found {
-                heard.line(&line);
+                heard.line(pipe, &line);
             }
         }
         Ending {
@@ -543,7 +587,7 @@ impl Watcher for Heard<'_> {
             found.push(String::from_utf8_lossy(line).into_owned())
         });
         for line in found {
-            self.line(&line);
+            self.line(pipe, &line);
         }
         false
     }
@@ -554,14 +598,118 @@ impl Watcher for Heard<'_> {
 }
 
 impl Heard<'_> {
-    fn line(&mut self, line: &str) {
+    fn line(&mut self, pipe: usize, line: &str) {
         let line = line.trim_end();
         if line.is_empty() {
             return;
         }
-        if line.starts_with("E:") || line.starts_with("W:") {
-            self.errors.push(line.to_string());
+        if pipe < 2 {
+            if line.starts_with("E:") || line.starts_with("W:") {
+                self.errors.push(line.to_string());
+            }
+            (self.each)(Event::new(Kind::Log, line));
+            return;
         }
-        (self.each)(Event::new(Kind::Log, line));
+        self.progress.heard(line, self.each);
+    }
+}
+
+fn step(message: &str) -> Option<Step> {
+    const STEPS: [(&str, Step); 12] = [
+        ("Preparing to configure", Step::SettingUp),
+        ("Preparing for removal", Step::Removing),
+        ("Preparing to completely remove", Step::Removing),
+        ("Completely remov", Step::Removing),
+        ("Remov", Step::Removing),
+        ("Configuring", Step::SettingUp),
+        ("Installed", Step::SettingUp),
+        ("Running post-installation trigger", Step::SettingUp),
+        ("Preparing", Step::Unpacking),
+        ("Unpacking", Step::Unpacking),
+        ("Installing", Step::Unpacking),
+        ("Retrieving", Step::Downloading),
+    ];
+    STEPS
+        .iter()
+        .find(|(start, _)| message.starts_with(start))
+        .map(|(_, step)| *step)
+}
+
+fn said(step: Step, package: &str) -> String {
+    match (step, package) {
+        (Step::Downloading, _) => t("Downloading", &[]),
+        (Step::Unpacking, "") => t("Unpacking", &[]),
+        (Step::SettingUp, "") => t("Setting up", &[]),
+        (Step::Removing, "") => t("Removing", &[]),
+        (Step::Unpacking, package) => t("Unpacking %s", &[&package]),
+        (Step::SettingUp, package) => t("Setting up %s", &[&package]),
+        (Step::Removing, package) => t("Removing %s", &[&package]),
+    }
+}
+
+fn heading(step: Step) -> String {
+    match step {
+        Step::Downloading => t("Downloading packages", &[]),
+        Step::Unpacking => t("Unpacking packages", &[]),
+        Step::SettingUp => t("Setting packages up", &[]),
+        Step::Removing => t("Removing packages", &[]),
+    }
+}
+
+impl Progress {
+    fn heard(&mut self, line: &str, each: &mut dyn FnMut(Event)) {
+        let mut fields = line.splitn(4, ':');
+        let (Some(kind), Some(what), Some(percent), Some(message)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return;
+        };
+        let percent = percent
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|percent| percent.is_finite())
+            .map_or(0, |percent| percent.clamp(0.0, 100.0).round() as u64);
+        match kind {
+            "pmstatus" => {
+                let Some(next) = step(message) else {
+                    return;
+                };
+                let package = if what == "dpkg-exec" { "" } else { what };
+                self.moved(next, percent, &said(next, package), each);
+            }
+            "dlstatus" => self.moved(
+                Step::Downloading,
+                percent,
+                &said(Step::Downloading, ""),
+                each,
+            ),
+            "pmerror" => each(Event::new(
+                Kind::Warn,
+                &format!("{what}: {}", message.trim()),
+            )),
+            _ => {}
+        }
+    }
+
+    fn moved(&mut self, next: Step, percent: u64, text: &str, each: &mut dyn FnMut(Event)) {
+        let fresh_phase = match self.step {
+            None => true,
+            Some(Step::Downloading) => next != Step::Downloading,
+            Some(_) => false,
+        };
+        if self.step != Some(next) {
+            self.step = Some(next);
+            each(Event::new(Kind::Busy, &heading(next)));
+        }
+        if fresh_phase {
+            self.done = 0;
+        }
+        let done = percent.max(self.done);
+        if done != self.done || text != self.last {
+            self.done = done;
+            self.last = text.to_string();
+            each(Event::progress(text, done, 100));
+        }
     }
 }
