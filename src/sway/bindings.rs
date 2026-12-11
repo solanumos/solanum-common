@@ -276,7 +276,10 @@ impl Expansion {
             pieces.pop();
         }
         for piece in pieces {
-            let line: Vec<u8> = piece.iter().copied().filter(|&byte| byte != 0).collect();
+            let mut line: Vec<u8> = piece.iter().copied().filter(|&byte| byte != 0).collect();
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
             match include(&line) {
                 Some(rest) if depth < DEPTH => self.include(file, rest, depth),
                 _ => self.lines.push(line),
