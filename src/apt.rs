@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ffi::CStr;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -208,6 +209,33 @@ impl Run {
         Ok(())
     }
 
+    fn known(&self) -> io::Result<()> {
+        let names: Vec<&String> = self.names.iter().filter(|name| package(name)).collect();
+        if names.is_empty() {
+            return Ok(());
+        }
+        let pkgnames = [String::from("pkgnames")];
+        let output = self.capture(Limit::secs(ASKING).most(MOST), "apt-cache", &pkgnames)?;
+        if !output.ok() {
+            return Err(io::Error::other(t(
+                "apt-cache can't list the packages it knows",
+                &[],
+            )));
+        }
+        let text = output.text();
+        let known: HashSet<&str> = text.lines().collect();
+        match names
+            .into_iter()
+            .find(|name| !known.contains(name.as_str()))
+        {
+            Some(name) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                t("apt knows no package named %s", &[name]),
+            )),
+            None => Ok(()),
+        }
+    }
+
     fn args(&self) -> Vec<String> {
         let mut args: Vec<String> = match self.action {
             Action::Update => vec!["update".into()],
@@ -231,6 +259,7 @@ impl Run {
 
     pub fn simulate(&self) -> io::Result<Plan> {
         self.checked()?;
+        self.known()?;
         self.plan()
     }
 
