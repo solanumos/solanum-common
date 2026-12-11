@@ -258,8 +258,22 @@ impl Page {
         false
     }
 
+    fn walk(&mut self, delta: isize, count: usize) {
+        for _ in 0..count {
+            if !self.step(delta) {
+                break;
+            }
+        }
+    }
+
     fn press(&mut self, key: KeyEvent) -> Done {
         match key.code {
+            KeyCode::Up | KeyCode::BackTab => self.walk(-1, 1),
+            KeyCode::Down | KeyCode::Tab => self.walk(1, 1),
+            KeyCode::PageUp => self.walk(-1, JUMP),
+            KeyCode::PageDown => self.walk(1, JUMP),
+            KeyCode::Home => self.walk(-1, self.rows.len()),
+            KeyCode::End => self.walk(1, self.rows.len()),
             KeyCode::Esc => return Done::Leave,
             _ if control(&key, 'c') => return Done::Leave,
             _ => {}
