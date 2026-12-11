@@ -14,6 +14,7 @@ pub struct Page(pub(super) Rc<Sheet>);
 pub(super) struct Sheet {
     pub(super) id: String,
     pub(super) label: String,
+    pub(super) name: String,
     pub(super) help: String,
     pub(super) group: String,
     pub(super) entry: gtk::ListBoxRow,
@@ -22,7 +23,13 @@ pub(super) struct Sheet {
     pub(super) list: gtk::ListBox,
     pub(super) extras: gtk::Box,
     next: RefCell<String>,
+    later: RefCell<Option<Later>>,
     frame: Weak,
+}
+
+struct Later {
+    words: String,
+    build: Box<dyn FnOnce(&Page)>,
 }
 
 impl Page {
@@ -53,7 +60,8 @@ impl Page {
                 row.set_header(Some(&caption(&heading, "heading")));
             }
         });
-        let page_name = label.to_lowercase();
+        let name = label.to_lowercase();
+        let page_name = name.clone();
         list.set_filter_func(move |row| {
             let words = query.borrow();
             words.is_empty()
@@ -69,6 +77,7 @@ impl Page {
         Page(Rc::new(Sheet {
             id: id.to_string(),
             label: label.to_string(),
+            name,
             help: help.to_string(),
             group: group.to_string(),
             entry,
@@ -77,6 +86,7 @@ impl Page {
             list,
             extras,
             next: RefCell::default(),
+            later: RefCell::default(),
             frame,
         }))
     }
@@ -122,6 +132,37 @@ impl Page {
             self.0.extras.remove(&child);
         }
         self.0.frame.with(|frame| frame.refresh());
+    }
+
+    pub fn later(&self, words: &[&str], build: impl FnOnce(&Page) + 'static) {
+        let words = words.join(" ").to_lowercase();
+        self.0.later.replace(Some(Later {
+            words,
+            build: Box::new(build),
+        }));
+        self.0.frame.with(|frame| frame.layout());
+    }
+
+    pub(super) fn due(&self, words: &[String], shown: bool) -> bool {
+        let later = self.0.later.borrow();
+        let Some(later) = later.as_ref() else {
+            return false;
+        };
+        let found = |word: &String| {
+            later.words.contains(word.as_str()) || self.0.name.contains(word.as_str())
+        };
+        if words.is_empty() {
+            shown
+        } else {
+            words.iter().all(found)
+        }
+    }
+
+    pub(super) fn build(&self) {
+        let later = self.0.later.take();
+        if let Some(later) = later {
+            (later.build)(self);
+        }
     }
 
     pub(super) fn rows(&self) -> Vec<Row> {

@@ -261,6 +261,11 @@ impl Frame {
         let words: Vec<String> = query.split_whitespace().map(String::from).collect();
         let current = self.current();
         let pages = inner.pages.borrow().clone();
+        for page in &pages {
+            if page.due(&words, page.0.id == current) {
+                page.build();
+            }
+        }
         inner.query.replace(words);
         for page in &pages {
             page.0.list.invalidate_filter();
