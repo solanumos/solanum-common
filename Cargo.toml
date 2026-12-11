@@ -13,6 +13,12 @@ swayipc = "3.0.3"
 cairo-rs = { version = "0.20.7", optional = true }
 pango = { version = "0.20.9", optional = true }
 pangocairo = { version = "0.20.7", optional = true }
+smithay-client-toolkit = { version = "0.19.2", optional = true }
 
 [features]
-pixels = ["dep:cairo-rs", "dep:pango", "dep:pangocairo"]
+pixels = [
+    "dep:cairo-rs",
+    "dep:pango",
+    "dep:pangocairo",
+    "dep:smithay-client-toolkit",
+]
