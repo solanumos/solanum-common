@@ -50,6 +50,7 @@ const VENDOR: &str = "SolanumOS";
 const VENDOR_URL: &str = "https://github.com/solanumos";
 
 static LATE: AtomicBool = AtomicBool::new(false);
+static WAITED: AtomicBool = AtomicBool::new(false);
 static TOLD: AtomicBool = AtomicBool::new(false);
 
 type Handler = Box<dyn Fn(&Call) -> Result<(), Box<dyn Error>>>;
@@ -351,12 +352,14 @@ fn watch(program: String, verb: String, limit: Duration) {
         .name("deadline".to_string())
         .spawn(move || {
             thread::sleep(limit);
+            WAITED.store(events::held(), Ordering::SeqCst);
             LATE.store(true, Ordering::SeqCst);
             events::stop_here();
             log::warn(format_args!("{program} {verb} reached its time limit"));
             let mut end = Instant::now() + GRACE;
             while Instant::now() < end {
                 if events::held() {
+                    WAITED.store(true, Ordering::SeqCst);
                     end = Instant::now() + GRACE;
                 }
                 thread::sleep(TICK);
@@ -675,7 +678,7 @@ impl Helper {
             caller,
         };
         let done = (verb.handler)(&call);
-        if LATE.load(Ordering::SeqCst) {
+        if LATE.load(Ordering::SeqCst) && !(done.is_ok() && WAITED.load(Ordering::SeqCst)) {
             log::warn(format_args!(
                 "{program} {} was stopped at its time limit",
                 call.verb
