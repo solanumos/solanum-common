@@ -3,6 +3,12 @@
 }
 
 window {
+  --bg: {{ bg }};
+  --fg: {{ fg }};
+  --fg-2: {{ fg-2 }};
+  --raise: {{ raise }};
+  --line: {{ line }};
+  --dim: {{ dim }};
   --ink: {{ fg }};
   --paper: {{ bg }};
   --soft: {{ fg-2 }};
