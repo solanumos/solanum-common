@@ -52,6 +52,8 @@ struct Inner {
     group: RefCell<String>,
     current: RefCell<String>,
     picked: RefCell<Option<Heard>>,
+    searched: RefCell<Option<Heard>>,
+    asked: RefCell<String>,
     told: RefCell<Vec<(glib::WeakRef<gtk::Widget>, Vec<Hint>)>>,
     last: glib::WeakRef<Row>,
     goal: glib::WeakRef<Row>,
@@ -160,6 +162,8 @@ impl Frame {
                 group: RefCell::default(),
                 current: RefCell::default(),
                 picked: RefCell::default(),
+                searched: RefCell::default(),
+                asked: RefCell::default(),
                 told: RefCell::default(),
                 last: glib::WeakRef::new(),
                 goal: glib::WeakRef::new(),
@@ -264,6 +268,10 @@ impl Frame {
         self.inner.picked.replace(Some(Rc::new(picked)));
     }
 
+    pub fn on_search(&self, searched: impl Fn(&str) + 'static) {
+        self.inner.searched.replace(Some(Rc::new(searched)));
+    }
+
     pub fn search(&self, text: &str) {
         self.inner.search.set_text(text);
         self.layout();
@@ -326,6 +334,12 @@ impl Frame {
     fn layout(&self) {
         let inner = &self.inner;
         let query = inner.search.text().trim().to_lowercase();
+        if inner.asked.replace(query.clone()) != query {
+            let searched = inner.searched.borrow().clone();
+            if let Some(searched) = searched {
+                searched(&query);
+            }
+        }
         let words: Vec<String> = query.split_whitespace().map(String::from).collect();
         let current = self.current();
         let pages = inner.pages.borrow().clone();
@@ -442,5 +456,6 @@ impl Inner {
             page.end();
         }
         self.picked.take();
+        self.searched.take();
     }
 }
