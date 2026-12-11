@@ -35,6 +35,7 @@ pub struct Row {
     label: String,
     kind: Kind,
     value: String,
+    help: String,
     status: Option<Status>,
 }
 
@@ -47,6 +48,7 @@ pub struct Page {
 
 pub struct Screen {
     terminal: Terminal<CrosstermBackend<Stdout>>,
+    notice: String,
 }
 
 enum Done {
@@ -188,12 +190,18 @@ impl Row {
             label: label.to_string(),
             kind,
             value,
+            help: String::new(),
             status: None,
         }
     }
 
     pub fn note(label: &str, detail: &str) -> Row {
         Row::build(label, Kind::Note, detail.to_string())
+    }
+
+    pub fn help(mut self, text: &str) -> Row {
+        self.help = text.to_string();
+        self
     }
 
     pub fn status(mut self, status: Option<Status>) -> Row {
@@ -327,7 +335,7 @@ impl Page {
         vec![pair("Esc", "goes back")]
     }
 
-    fn draw(&mut self, area: ratatui::layout::Rect) -> Vec<Line<'static>> {
+    fn draw(&mut self, area: ratatui::layout::Rect, notice: &str) -> Vec<Line<'static>> {
         let width = area.width as usize;
         let height = area.height as usize;
         let room = height.saturating_sub(4).max(1);
@@ -358,7 +366,12 @@ impl Page {
             }
         }
         lines.extend((used..room).map(|_| Line::default()));
-        lines.push(Line::default());
+        let help = if notice.is_empty() {
+            current.map_or_else(String::new, |at| self.rows[at].help.clone())
+        } else {
+            notice.to_string()
+        };
+        lines.push(Line::from(dim(cut(&help, width))));
         lines.push(hints(&self.keys()));
         lines
     }
@@ -423,7 +436,10 @@ impl Screen {
             }
         };
         let _ = terminal.clear();
-        Ok(Screen { terminal })
+        Ok(Screen {
+            terminal,
+            notice: String::new(),
+        })
     }
 
     fn paint(
@@ -455,13 +471,19 @@ impl Screen {
         }
     }
 
+    pub fn notice(&mut self, text: &str) {
+        self.notice = text.to_string();
+    }
+
     pub fn open(&mut self, mut page: Page) -> io::Result<()> {
         page.settle();
         loop {
-            self.paint(|area| page.draw(area))?;
+            let notice = self.notice.clone();
+            self.paint(|area| page.draw(area, &notice))?;
             let Some(key) = self.key(None)? else {
                 continue;
             };
+            self.notice.clear();
             match page.press(key) {
                 Done::Stay => {}
                 Done::Leave => return Ok(()),
