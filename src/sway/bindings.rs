@@ -6,7 +6,6 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use crate::{awk, paths};
 
 const DEPTH: usize = 10;
-const LINKS: usize = 40;
 const MOST: u64 = 16 << 20;
 const LOCKED: char = '\u{1c}';
 const ORDER: [&str; 4] = ["Super", "Ctrl", "Alt", "Shift"];
@@ -49,72 +48,10 @@ fn folder(file: &[u8]) -> bool {
     std::fs::metadata(path(file)).is_ok_and(|info| info.is_dir())
 }
 
-fn push(pending: &mut Vec<Vec<u8>>, text: &[u8]) {
-    if text.len() > 1 && text.ends_with(b"/") {
-        pending.push(b".".to_vec());
-    }
-    for part in text.rsplit(|&byte| byte == b'/') {
-        if !part.is_empty() {
-            pending.push(part.to_vec());
-        }
-    }
-}
-
 fn canonical(file: &[u8]) -> Option<Vec<u8>> {
-    let mut pending: Vec<Vec<u8>> = Vec::new();
-    let mut done = if file.starts_with(b"/") {
-        Vec::new()
-    } else {
-        std::env::current_dir().ok()?.into_os_string().into_vec()
-    };
-    push(&mut pending, file);
-    let mut links = 0;
-    while let Some(part) = pending.pop() {
-        if part == b"." {
-            continue;
-        }
-        if part == b".." {
-            let cut = done.iter().rposition(|&byte| byte == b'/').unwrap_or(0);
-            done.truncate(cut);
-            continue;
-        }
-        let mut next = done.clone();
-        next.push(b'/');
-        next.extend_from_slice(&part);
-        let more = !pending.is_empty();
-        match std::fs::symlink_metadata(path(&next)) {
-            Ok(info) if info.file_type().is_symlink() => {
-                links += 1;
-                if links > LINKS {
-                    return None;
-                }
-                let target = std::fs::read_link(path(&next))
-                    .ok()?
-                    .into_os_string()
-                    .into_vec();
-                if target.starts_with(b"/") {
-                    done.clear();
-                }
-                push(&mut pending, &target);
-            }
-            Ok(info) => {
-                if more && !info.is_dir() {
-                    return None;
-                }
-                done = next;
-            }
-            Err(error) => {
-                if more || error.kind() != std::io::ErrorKind::NotFound {
-                    return None;
-                }
-                done = next;
-            }
-        }
-    }
-    if done.is_empty() {
-        done.push(b'/');
-    }
-    Some(done)
+    std::fs::canonicalize(path(file))
+        .ok()
+        .map(|real| real.into_os_string().into_vec())
 }
 
 #[derive(PartialEq)]
@@ -291,17 +228,15 @@ fn variables(text: &[u8]) -> Vec<u8> {
     done
 }
 
-struct Stop;
-
 struct Expansion {
     seen: HashSet<Vec<u8>>,
     lines: Vec<Vec<u8>>,
 }
 
 impl Expansion {
-    fn file(&mut self, file: &[u8], depth: usize) -> Result<(), Stop> {
+    fn file(&mut self, file: &[u8], depth: usize) {
         let Ok(data) = crate::fs::read(std::path::Path::new(path(file)), MOST) else {
-            return Ok(());
+            return;
         };
         let mut pieces: Vec<&[u8]> = data.split(|&byte| byte == b'\n').collect();
         if pieces.last().is_some_and(|last| last.is_empty()) {
@@ -310,14 +245,13 @@ impl Expansion {
         for piece in pieces {
             let line: Vec<u8> = piece.iter().copied().filter(|&byte| byte != 0).collect();
             match include(&line) {
-                Some(rest) if depth < DEPTH => self.include(file, rest, depth)?,
+                Some(rest) if depth < DEPTH => self.include(file, rest, depth),
                 _ => self.lines.push(line),
             }
         }
-        Ok(())
     }
 
-    fn include(&mut self, file: &[u8], rest: &[u8], depth: usize) -> Result<(), Stop> {
+    fn include(&mut self, file: &[u8], rest: &[u8], depth: usize) {
         let quote = |byte: &u8| matches!(byte, b'"' | b'\'');
         let mut rest = rest;
         if rest.first().is_some_and(quote) {
@@ -345,13 +279,14 @@ impl Expansion {
         let mut found = glob(&pattern);
         found.sort();
         for found in found {
-            let real = canonical(&found).ok_or(Stop)?;
+            let Some(real) = canonical(&found) else {
+                continue;
+            };
             let plain = std::fs::metadata(path(&real)).is_ok_and(|info| info.is_file());
             if plain && readable(&real) && self.seen.insert(real) {
-                self.file(&found, depth + 1)?;
+                self.file(&found, depth + 1);
             }
         }
-        Ok(())
     }
 }
 
@@ -610,7 +545,7 @@ pub fn bindings() -> Vec<Binding> {
         seen: HashSet::from([real]),
         lines: Vec::new(),
     };
-    let _ = expansion.file(&config, 0);
+    expansion.file(&config, 0);
     let mut keys = Keys::default();
     for line in &expansion.lines {
         keys.record(&String::from_utf8_lossy(line));
