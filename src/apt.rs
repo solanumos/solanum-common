@@ -1,6 +1,7 @@
 use std::io;
+use std::path::{Path, PathBuf};
 
-use crate::run::Limit;
+use crate::run::{Limit, Output};
 use crate::words::t;
 
 const SIMULATING: u64 = 120;
@@ -21,6 +22,7 @@ enum Action {
 pub struct Run {
     action: Action,
     names: Vec<String>,
+    root: PathBuf,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -43,6 +45,10 @@ fn package(name: &str) -> bool {
         })
 }
 
+fn deb(name: &str) -> bool {
+    name.starts_with('/') && name.ends_with(".deb") && !name.split('/').any(|part| part == "..")
+}
+
 impl Default for Run {
     fn default() -> Run {
         Run::new()
@@ -54,6 +60,7 @@ impl Run {
         Run {
             action: Action::Update,
             names: Vec::new(),
+            root: PathBuf::from("/"),
         }
     }
 
@@ -91,6 +98,36 @@ impl Run {
         self.doing(Action::Clean, &[])
     }
 
+    pub fn root(mut self, root: &Path) -> Run {
+        self.root = root.to_path_buf();
+        self
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.root.join(path.trim_start_matches('/'))
+    }
+
+    fn here(&self) -> bool {
+        self.root == Path::new("/")
+    }
+
+    fn program(&self, program: &str, args: &[String]) -> (String, Vec<String>) {
+        if self.here() {
+            return (program.to_string(), args.to_vec());
+        }
+        let mut all = vec![
+            self.root.to_string_lossy().into_owned(),
+            program.to_string(),
+        ];
+        all.extend_from_slice(args);
+        (String::from("chroot"), all)
+    }
+
+    fn capture(&self, limit: Limit, program: &str, args: &[String]) -> io::Result<Output> {
+        let (program, args) = self.program(program, args);
+        limit.english().capture(&program, &args)
+    }
+
     fn named(&self) -> bool {
         matches!(
             self.action,
@@ -104,8 +141,12 @@ impl Run {
             return Err(wrong(t("Name at least one package", &[])));
         }
         for name in &self.names {
-            if !package(name) {
+            let file = self.action != Action::Remove && deb(name);
+            if !file && !package(name) {
                 return Err(wrong(t("%s isn't a package's name", &[name])));
+            }
+            if file && !self.at(name).is_file() {
+                return Err(wrong(t("%s isn't a package file", &[name])));
             }
         }
         Ok(())
@@ -143,10 +184,7 @@ impl Run {
         }
         let mut args = vec!["-s".to_string()];
         args.extend(self.args());
-        let output = Limit::secs(SIMULATING)
-            .most(MOST)
-            .english()
-            .capture("apt-get", &args)?;
+        let output = self.capture(Limit::secs(SIMULATING).most(MOST), "apt-get", &args)?;
         if output.timed_out {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
