@@ -1,5 +1,7 @@
 use std::env;
 use std::io::{self, IsTerminal, Stdout};
+use std::os::unix::process::CommandExt;
+use std::process::{Command, ExitStatus};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Once, OnceLock};
@@ -955,6 +957,17 @@ fn guarded() {
     });
 }
 
+fn quiet<T>(work: impl FnOnce() -> T) -> T {
+    let interrupt = unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+    let quit = unsafe { libc::signal(libc::SIGQUIT, libc::SIG_IGN) };
+    let done = work();
+    unsafe {
+        libc::signal(libc::SIGINT, interrupt);
+        libc::signal(libc::SIGQUIT, quit);
+    }
+    done
+}
+
 pub fn run(page: Page) -> io::Result<()> {
     let mut screen = Screen::start()?;
     screen.open(page)
@@ -1269,6 +1282,31 @@ impl Screen {
                 _ => {}
             }
         }
+    }
+
+    fn suspend(&mut self) -> io::Result<()> {
+        terminal::disable_raw_mode()?;
+        execute!(io::stdout(), LeaveAlternateScreen, cursor::Show)
+    }
+
+    fn resume(&mut self) -> io::Result<()> {
+        terminal::enable_raw_mode()?;
+        execute!(io::stdout(), EnterAlternateScreen, cursor::Hide)?;
+        self.terminal.clear()
+    }
+
+    pub fn hand(&mut self, command: &mut Command) -> io::Result<ExitStatus> {
+        self.suspend()?;
+        unsafe {
+            command.pre_exec(|| {
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+                libc::signal(libc::SIGQUIT, libc::SIG_DFL);
+                Ok(())
+            });
+        }
+        let status = quiet(|| command.status());
+        self.resume()?;
+        status
     }
 }
 
