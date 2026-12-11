@@ -5,3 +5,4 @@ pub mod log;
 pub mod paths;
 pub mod sway;
 pub mod theme;
+pub mod words;
