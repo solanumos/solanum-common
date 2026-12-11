@@ -1,3 +1,7 @@
+* {
+  all: unset;
+}
+
 window {
   --ink: {{ fg }};
   --paper: {{ bg }};
