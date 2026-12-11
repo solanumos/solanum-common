@@ -48,7 +48,9 @@ struct Inner {
     picked: RefCell<Option<Heard>>,
     told: RefCell<Vec<(glib::WeakRef<gtk::Widget>, Vec<Hint>)>>,
     last: glib::WeakRef<Row>,
+    goal: glib::WeakRef<Row>,
     watched: Cell<bool>,
+    started: Cell<bool>,
 }
 
 fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
@@ -128,7 +130,9 @@ impl Frame {
                 picked: RefCell::default(),
                 told: RefCell::default(),
                 last: glib::WeakRef::new(),
+                goal: glib::WeakRef::new(),
                 watched: Cell::new(false),
+                started: Cell::new(false),
             }),
         };
         frame.wire();
@@ -227,6 +231,30 @@ impl Frame {
     pub fn search(&self, text: &str) {
         self.inner.search.set_text(text);
         self.layout();
+    }
+
+    pub fn go(&self, row: &Row) {
+        let inner = &self.inner;
+        let page = inner
+            .pages
+            .borrow()
+            .iter()
+            .find(|page| page.holds(row))
+            .cloned();
+        let Some(page) = page else {
+            return;
+        };
+        self.show(page.id());
+        inner.goal.set(Some(row));
+        if inner.started.get() {
+            self.reach();
+        }
+    }
+
+    fn reach(&self) -> bool {
+        let goal = self.inner.goal.upgrade();
+        self.inner.goal.set(None);
+        goal.is_some_and(|row| row.grab_focus())
     }
 
     fn head(&self, entry: &gtk::ListBoxRow, before: Option<&gtk::ListBoxRow>) {

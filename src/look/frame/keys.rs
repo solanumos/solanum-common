@@ -201,7 +201,10 @@ impl Frame {
         let frame = self.weak();
         glib::idle_add_local_once(move || {
             frame.with(|frame| {
-                frame.enter_rows();
+                frame.inner.started.set(true);
+                if !frame.reach() {
+                    frame.enter_rows();
+                }
                 frame.retell();
             });
         });
