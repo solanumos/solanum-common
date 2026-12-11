@@ -1462,7 +1462,27 @@ impl Screen {
         loop {
             let event = events.wait(TICK);
             if let Some(event) = event {
-                seen.heard(&event);
+                if event.kind.asks() {
+                    let given = match event.kind {
+                        Said::Choose => {
+                            let items: Vec<&str> = event.items.iter().map(String::as_str).collect();
+                            self.choose(&event.text, &[], &items)?
+                        }
+                        Said::Password => self.password(&event.text)?,
+                        _ => self.input(&event.text, "")?,
+                    };
+                    match given {
+                        Some(text) => {
+                            let _ = events.answer(&text);
+                        }
+                        None => {
+                            stopping = true;
+                            events.stop();
+                        }
+                    }
+                } else {
+                    seen.heard(&event);
+                }
                 continue;
             }
             if events.ended() {
