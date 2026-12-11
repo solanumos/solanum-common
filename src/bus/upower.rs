@@ -22,6 +22,12 @@ pub enum Charge {
     Held,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum History {
+    Charge,
+    Rate,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Battery {
     pub path: String,
@@ -35,6 +41,12 @@ pub struct Battery {
     pub energy_full: f64,
     pub energy_full_design: f64,
     pub cycles: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sample {
+    pub at: u64,
+    pub value: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -103,6 +115,36 @@ impl Upower {
             }
         }
         Ok(found)
+    }
+
+    pub fn history(
+        &self,
+        battery: &Battery,
+        history: History,
+        span: Duration,
+        points: u32,
+    ) -> io::Result<Vec<Sample>> {
+        let kind = match history {
+            History::Charge => "charge",
+            History::Rate => "rate",
+        };
+        let span = u32::try_from(span.as_secs()).unwrap_or(u32::MAX);
+        let samples: Vec<(u32, f64, u32)> = self.bus.call(
+            SERVICE,
+            &battery.path,
+            DEVICE,
+            "GetHistory",
+            &(kind, span, points),
+        )?;
+        let mut samples: Vec<Sample> = samples
+            .into_iter()
+            .map(|(at, value, _)| Sample {
+                at: u64::from(at),
+                value,
+            })
+            .collect();
+        samples.sort_by_key(|sample| sample.at);
+        Ok(samples)
     }
 
     pub fn watch(&self) -> io::Result<Watch> {
