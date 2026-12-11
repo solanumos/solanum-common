@@ -6,7 +6,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::events::{Ending, Event, Kind, Lines};
+use crate::events::{self, Ending, Event, Hold, Kind, Lines};
 use crate::privilege::{FAILED, REFUSED};
 use crate::run::{Limit, Output, Watcher};
 use crate::words::t;
@@ -81,6 +81,8 @@ struct Heard<'a> {
     errors: Vec<String>,
     each: &'a mut dyn FnMut(Event),
     stopped: &'a dyn Fn() -> bool,
+    hold: Option<Hold>,
+    told: bool,
 }
 
 fn package(name: &str) -> bool {
@@ -493,11 +495,12 @@ impl Run {
         let mut args = vec!["-o".to_string(), format!("APT::Status-Fd={}", ends[1])];
         args.extend(OPTIONS.iter().map(|option| option.to_string()));
         args.extend(self.args());
-        let ending = self.follow("apt-get", &args, self.limit, Some(status), each, stopped);
+        let (ending, changed) =
+            self.follow("apt-get", &args, self.limit, Some(status), each, stopped);
         if ending.ok() {
             return ending;
         }
-        if ending.stopped {
+        if ending.stopped && !changed {
             each(Event::new(Kind::Skip, &t("Stopped, nothing changed", &[])));
             return ending;
         }
@@ -522,7 +525,7 @@ impl Run {
         status: Option<(OwnedFd, OwnedFd)>,
         each: &mut dyn FnMut(Event),
         stopped: &dyn Fn() -> bool,
-    ) -> Ending {
+    ) -> (Ending, bool) {
         let mut runner = Limit::of(limit).english();
         for (key, value) in QUIET {
             runner = runner.env(key, value);
@@ -549,7 +552,7 @@ impl Run {
                     Kind::Fail,
                     &t("%s can't start: %s", &[&program, &error.to_string()]),
                 ));
-                return ending(FAILED);
+                return (ending(FAILED), false);
             }
         };
         let mut heard = Heard {
@@ -558,6 +561,8 @@ impl Run {
             errors: Vec::new(),
             each,
             stopped,
+            hold: None,
+            told: false,
         };
         let ended = runner
             .follow(child, reading, &mut heard)
@@ -570,13 +575,14 @@ impl Run {
                 heard.line(pipe, &line);
             }
         }
-        Ending {
+        let ending = Ending {
             code: ended.code,
             signal: ended.signal,
             timed_out: ended.timed_out,
             stopped: ended.stopped,
             errors: heard.errors.join("\n"),
-        }
+        };
+        (ending, heard.hold.is_some())
     }
 }
 
@@ -593,7 +599,22 @@ impl Watcher for Heard<'_> {
     }
 
     fn stopped(&mut self) -> bool {
-        (self.stopped)()
+        let stop = (self.stopped)();
+        if stop && self.hold.is_some() && !self.told {
+            self.told = true;
+            (self.each)(Event::new(
+                Kind::Note,
+                &t(
+                    "Packages are being changed now, so this finishes first",
+                    &[],
+                ),
+            ));
+        }
+        stop
+    }
+
+    fn held(&self) -> bool {
+        self.hold.is_some()
     }
 }
 
@@ -609,6 +630,9 @@ impl Heard<'_> {
             }
             (self.each)(Event::new(Kind::Log, line));
             return;
+        }
+        if line.starts_with("pmstatus:") && self.hold.is_none() {
+            self.hold = Some(events::hold());
         }
         self.progress.heard(line, self.each);
     }
