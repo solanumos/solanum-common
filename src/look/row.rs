@@ -1,4 +1,5 @@
 mod choice;
+mod entry;
 mod plain;
 mod slider;
 mod toggle;
