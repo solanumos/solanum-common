@@ -21,6 +21,7 @@ use crate::words::t;
 
 const LABEL: usize = 34;
 const JUMP: usize = 10;
+const DAY: i32 = 24 * 60;
 const LEAVE: &[u8] = b"\x1b[?1049l\x1b[?25h";
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -34,6 +35,8 @@ enum Kind {
     Toggle,
     Choice(Vec<(String, String)>),
     Slider { min: f64, max: f64, step: f64 },
+    Time,
+    Text,
     Button,
     Note,
 }
@@ -56,6 +59,7 @@ pub struct Page {
     cursor: usize,
     top: usize,
     filter: String,
+    draft: Option<String>,
 }
 
 pub struct Screen {
@@ -152,6 +156,32 @@ fn yes(on: bool) -> String {
     String::from(if on { "yes" } else { "no" })
 }
 
+fn minutes(text: &str) -> Option<i32> {
+    let (hours, minutes) = text.trim().split_once(':')?;
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    if !digits(hours) || hours.len() > 2 || minutes.len() != 2 || !digits(minutes) {
+        return None;
+    }
+    let (hours, minutes): (i32, i32) = (hours.parse().ok()?, minutes.parse().ok()?);
+    (hours < 24 && minutes < 60).then_some(hours * 60 + minutes)
+}
+
+fn clock(minutes: i32) -> String {
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
+fn quarter(text: &str, fallback: &str, direction: i32) -> String {
+    let now = minutes(text)
+        .or_else(|| minutes(fallback))
+        .unwrap_or(7 * 60);
+    let next = if direction > 0 {
+        (now / 15 + 1) * 15
+    } else {
+        ((now + 14) / 15 - 1) * 15
+    };
+    clock(next.rem_euclid(DAY))
+}
+
 fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
     pairs
         .iter()
@@ -246,6 +276,14 @@ impl Row {
         row
     }
 
+    pub fn time(label: &str, value: &str) -> Row {
+        Row::build(label, Kind::Time, value.to_string())
+    }
+
+    pub fn text(label: &str, value: &str) -> Row {
+        Row::build(label, Kind::Text, value.to_string())
+    }
+
     pub fn button(label: &str, press: &str) -> Row {
         Row::build(label, Kind::Button, press.to_string())
     }
@@ -336,7 +374,7 @@ impl Row {
             }
             Kind::Button => format!("[ {} ]", self.value),
             Kind::Heading => String::new(),
-            Kind::Note => self.value.clone(),
+            Kind::Time | Kind::Text | Kind::Note => self.value.clone(),
         }
     }
 
@@ -356,6 +394,7 @@ impl Page {
             cursor: 0,
             top: 0,
             filter: String::new(),
+            draft: None,
         }
     }
 
@@ -412,6 +451,9 @@ impl Page {
     }
 
     fn press(&mut self, key: KeyEvent) -> Done {
+        if self.draft.is_some() {
+            return self.edit(key);
+        }
         match key.code {
             KeyCode::Up | KeyCode::BackTab => self.walk(-1, 1),
             KeyCode::Down | KeyCode::Tab => self.walk(1, 1),
@@ -453,6 +495,10 @@ impl Page {
         match &row.kind {
             Kind::Toggle => self.flip(at),
             Kind::Choice(_) => Done::Pick(at),
+            Kind::Time | Kind::Text => {
+                self.draft = Some(row.value.clone());
+                Done::Stay
+            }
             Kind::Button => row.told(row.value.clone()),
             _ => Done::Stay,
         }
@@ -503,6 +549,54 @@ impl Page {
         row.told(row.value.clone())
     }
 
+    fn edit(&mut self, key: KeyEvent) -> Done {
+        let Some(at) = self.current() else {
+            self.draft = None;
+            return Done::Stay;
+        };
+        let time = matches!(self.rows[at].kind, Kind::Time);
+        let Some(draft) = self.draft.as_mut() else {
+            return Done::Stay;
+        };
+        match key.code {
+            KeyCode::Esc => self.draft = None,
+            KeyCode::Enter => {
+                let text = self.draft.take().unwrap_or_default();
+                let row = &mut self.rows[at];
+                let value = if time {
+                    match minutes(&text) {
+                        Some(minutes) => clock(minutes),
+                        None => return Done::Stay,
+                    }
+                } else {
+                    text
+                };
+                if value == row.value {
+                    return Done::Stay;
+                }
+                row.value = value;
+                return row.told(row.value.clone());
+            }
+            KeyCode::Backspace => {
+                draft.pop();
+            }
+            KeyCode::Up | KeyCode::Down if time => {
+                let direction = if key.code == KeyCode::Up { 1 } else { -1 };
+                *draft = quarter(draft, &self.rows[at].value, direction);
+            }
+            _ if control(&key, 'u') => draft.clear(),
+            _ => {
+                let fits = |letter: &char| {
+                    !time || ((letter.is_ascii_digit() || *letter == ':') && draft.len() < 5)
+                };
+                if let Some(letter) = typed(&key).filter(fits) {
+                    draft.push(letter);
+                }
+            }
+        }
+        Done::Stay
+    }
+
     fn lines(&self, at: usize, focused: bool, width: usize) -> Vec<Line<'static>> {
         let row = &self.rows[at];
         if let Kind::Heading = row.kind {
@@ -512,7 +606,10 @@ impl Page {
             .status
             .map(|status| format!("{} ", status.tag()))
             .unwrap_or_default();
-        let value = row.shown();
+        let value = match (&self.draft, focused) {
+            (Some(draft), true) => format!("{draft}_"),
+            _ => row.shown(),
+        };
         let label = format!("{mark}{}", row.label);
         let text = if value.is_empty() {
             label
@@ -531,11 +628,22 @@ impl Page {
 
     fn keys(&self) -> Vec<String> {
         let pair = |keys: &str, word: &str| format!("{keys} {}", t(word, &[]));
+        if self.draft.is_some() {
+            let time = self
+                .current()
+                .is_some_and(|at| matches!(self.rows[at].kind, Kind::Time));
+            let mut keys = vec![pair("Enter", "saves"), pair("Esc", "cancels")];
+            if time {
+                keys.insert(0, pair("Up Down", "15 minutes"));
+            }
+            return keys;
+        }
         let mut keys = match self.current().map(|at| &self.rows[at]) {
             Some(row) => match &row.kind {
                 Kind::Toggle => vec![pair("Space", "flips")],
                 Kind::Choice(_) => vec![pair("Left Right", "change"), pair("Enter", "chooses")],
                 Kind::Slider { .. } => vec![pair("Left Right", "change")],
+                Kind::Time | Kind::Text => vec![pair("Enter", "edits")],
                 Kind::Button => vec![format!("Enter {}", row.value.to_lowercase())],
                 Kind::Heading | Kind::Note => Vec::new(),
             },
