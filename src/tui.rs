@@ -972,7 +972,7 @@ fn guarded() {
             let _ = SAVED.set(saved);
         }
         let handler = ended as extern "C" fn(libc::c_int) as libc::sighandler_t;
-        for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
+        for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGQUIT] {
             unsafe { libc::signal(signal, handler) };
         }
         let before = std::panic::take_hook();
