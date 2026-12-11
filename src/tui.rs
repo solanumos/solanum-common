@@ -26,6 +26,7 @@ const JUMP: usize = 10;
 const TICK: Duration = Duration::from_millis(100);
 const LINES: usize = 3;
 const DAY: i32 = 24 * 60;
+const BAR: u64 = 24;
 const KEPT: usize = 5000;
 const LEAVE: &[u8] = b"\x1b[?1049l\x1b[?25h";
 
@@ -273,6 +274,29 @@ fn bold(text: impl Into<String>) -> Span<'static> {
 
 fn inverted(text: impl Into<String>) -> Span<'static> {
     Span::styled(text.into(), Style::new().add_modifier(Modifier::REVERSED))
+}
+
+fn bar(done: u64, total: u64) -> String {
+    let filled = if total == 0 {
+        0
+    } else {
+        done.min(total) * BAR / total
+    };
+    let (full, empty) = if console() {
+        ("█", "░")
+    } else {
+        ("■", "□")
+    };
+    let percent = if total == 0 {
+        0
+    } else {
+        done.min(total) * 100 / total
+    };
+    format!(
+        "{}{} {percent:>3} %",
+        full.repeat(filled as usize),
+        empty.repeat((BAR - filled) as usize)
+    )
 }
 
 fn hints(pairs: &[String]) -> Line<'static> {
@@ -977,6 +1001,7 @@ pub fn run(page: Page) -> io::Result<()> {
 
 struct Following {
     steps: Vec<(Option<Status>, String)>,
+    progress: Option<(String, u64, u64)>,
     log: Vec<String>,
 }
 
@@ -997,6 +1022,7 @@ impl Following {
         match event.kind {
             Said::Busy => {
                 self.finish(Status::Pass);
+                self.progress = None;
                 self.steps.push((Some(Status::Running), text));
             }
             Said::Done => self.finish(Status::Pass),
@@ -1021,12 +1047,13 @@ impl Following {
                 let status = event.items.last().and_then(|word| Status::from_caps(word));
                 self.steps.push((status, text));
             }
+            Said::Progress => self.progress = Some((text, event.done, event.total)),
             Said::Text | Said::Note | Said::Log => {
                 self.log.extend(text.lines().map(String::from));
                 let extra = self.log.len().saturating_sub(KEPT);
                 self.log.drain(..extra);
             }
-            Said::Progress | Said::Choose | Said::Input | Said::Password => {}
+            Said::Choose | Said::Input | Said::Password => {}
         }
     }
 
@@ -1056,11 +1083,21 @@ impl Following {
                 None => Line::from(bold(cut(text, width))),
             })
             .collect();
-        let room = height.saturating_sub(lines.len() + 3);
+        let mut below: Vec<Line<'static>> = Vec::new();
+        if let Some((text, done, total)) = &self.progress {
+            below.push(Line::default());
+            below.push(Line::from(format!(
+                "  {}",
+                cut(text, width.saturating_sub(2))
+            )));
+            below.push(Line::from(format!("  {}", bar(*done, *total))));
+        }
+        let room = height.saturating_sub(lines.len() + below.len() + 3);
         let log_room = room.saturating_sub(steps.len()).min(6);
         let step_room = room.saturating_sub(log_room);
         let skip = steps.len().saturating_sub(step_room);
         lines.extend(steps.drain(skip..));
+        lines.extend(below);
         if log_room > 1 && !self.log.is_empty() {
             lines.push(Line::default());
             let start = self.log.len().saturating_sub(log_room - 1);
@@ -1418,6 +1455,7 @@ impl Screen {
     pub fn follow(&mut self, title: &str, mut events: Events) -> io::Result<Ending> {
         let mut seen = Following {
             steps: Vec::new(),
+            progress: None,
             log: Vec::new(),
         };
         let mut stopping = false;
