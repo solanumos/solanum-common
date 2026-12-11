@@ -57,6 +57,7 @@ type Handler = Box<dyn Fn(&Call) -> Result<(), Box<dyn Error>>>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Root {
     helper: String,
+    action: String,
     verb: String,
     args: Vec<String>,
     limit: Duration,
@@ -106,6 +107,7 @@ fn anchored(pattern: &str) -> Result<Regex, String> {
 pub fn root(helper: &str) -> Root {
     Root {
         helper: helper.to_string(),
+        action: String::new(),
         verb: String::new(),
         args: Vec::new(),
         limit: LIMIT + WAITING,
@@ -119,6 +121,11 @@ impl Root {
         self
     }
 
+    pub fn action(mut self, action: &str) -> Root {
+        self.action = action.to_string();
+        self
+    }
+
     pub fn within(mut self, limit: Duration) -> Root {
         self.limit = limit;
         self
@@ -129,7 +136,8 @@ impl Root {
     }
 
     pub fn run(self) -> io::Result<Events> {
-        if !named(&self.helper) || !verb_name(&self.verb) {
+        let action = self.action.is_empty() || verb_name(&self.action);
+        if !named(&self.helper) || !verb_name(&self.verb) || !action {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("{}-helper {} isn't a helper's verb", self.helper, self.verb),
@@ -143,6 +151,9 @@ impl Root {
         } else {
             Command::new(self.path())
         };
+        if !self.action.is_empty() && self.action != self.verb {
+            command.arg(&self.action);
+        }
         command.arg(&self.verb).args(&self.args);
         Events::start(command, self.limit)
     }
@@ -418,6 +429,13 @@ impl Helper {
         self
     }
 
+    pub fn action(mut self, action: &str) -> Helper {
+        if let Some(verb) = self.last("action") {
+            verb.action = action.to_string();
+        }
+        self
+    }
+
     pub fn kept(mut self) -> Helper {
         if let Some(verb) = self.last("kept") {
             verb.kept = true;
@@ -481,8 +499,19 @@ impl Helper {
             if !named(&verb.group) {
                 return Err(format!("{:?} isn't a group's name", verb.group));
             }
+            if self
+                .verbs
+                .iter()
+                .any(|other| other.action == verb.action && other.group != verb.group)
+            {
+                return Err(format!("{} is in two groups", verb.action));
+            }
             if self.verbs[..at].iter().any(|other| other.name == verb.name) {
                 return Err(format!("{} is there twice", verb.name));
+            }
+            if verb.action != verb.name && self.verbs.iter().any(|other| other.name == verb.action)
+            {
+                return Err(format!("{} is both a verb and an action", verb.action));
             }
             let told = self.told(&verb.action);
             if verb
@@ -551,10 +580,18 @@ impl Helper {
 
     fn find(&self, args: &[String]) -> Option<(&Verb, usize)> {
         let first = args.first()?;
+        if let Some(verb) = self
+            .verbs
+            .iter()
+            .find(|verb| verb.name == *first && verb.action == verb.name)
+        {
+            return Some((verb, 1));
+        }
+        let second = args.get(1)?;
         self.verbs
             .iter()
-            .find(|verb| verb.name == *first)
-            .map(|verb| (verb, 1))
+            .find(|verb| verb.action == *first && verb.name == *second)
+            .map(|verb| (verb, 2))
     }
 
     pub fn serve(self) -> ExitCode {
