@@ -1,10 +1,19 @@
 use std::borrow::Cow;
 use std::fmt;
-use std::io::{self, Write};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::mem::ManuallyDrop;
+use std::os::fd::FromRawFd;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread;
 
 use serde_json::{Map, Value};
 
+const LINE: usize = 64 * 1024;
+
+static IN: AtomicI32 = AtomicI32::new(0);
+static LISTENER: OnceLock<Listener> = OnceLock::new();
 static SPEAKING: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -33,6 +42,22 @@ pub struct Event {
     pub items: Vec<String>,
     pub done: u64,
     pub total: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct Lines {
+    line: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Heard {
+    stopped: bool,
+    closed: bool,
+}
+
+struct Listener {
+    heard: Mutex<Heard>,
+    changed: Condvar,
 }
 
 impl Kind {
@@ -187,6 +212,100 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+impl Lines {
+    pub(crate) fn feed(&mut self, data: &[u8], each: &mut dyn FnMut(&[u8])) {
+        for piece in data.split_inclusive(|byte| *byte == b'\n') {
+            let (body, ended) = match piece.strip_suffix(b"\n") {
+                Some(body) => (body, true),
+                None => (piece, false),
+            };
+            let room = LINE.saturating_sub(self.line.len());
+            self.line.extend_from_slice(&body[..body.len().min(room)]);
+            if ended {
+                self.end(each);
+            }
+        }
+    }
+
+    pub(crate) fn end(&mut self, each: &mut dyn FnMut(&[u8])) {
+        let mut line = std::mem::take(&mut self.line);
+        while line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        if !line.is_empty() {
+            each(&line);
+        }
+    }
+}
+
+fn channel(fd: &AtomicI32) -> ManuallyDrop<File> {
+    ManuallyDrop::new(unsafe { File::from_raw_fd(fd.load(Ordering::SeqCst)) })
+}
+
+fn listener() -> &'static Listener {
+    let mut fresh = false;
+    let listener = LISTENER.get_or_init(|| {
+        fresh = true;
+        Listener {
+            heard: Mutex::new(Heard::default()),
+            changed: Condvar::new(),
+        }
+    });
+    if fresh {
+        let listening = thread::Builder::new()
+            .name("events".to_string())
+            .spawn(move || listen(listener));
+        if listening.is_err() {
+            let mut heard = locked(&listener.heard);
+            heard.closed = true;
+            heard.stopped = true;
+        }
+    }
+    listener
+}
+
+fn listen(listener: &Listener) {
+    let mut input = channel(&IN);
+    let mut lines = Lines::default();
+    let mut chunk = vec![0u8; 4096];
+    loop {
+        let count = match input.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        lines.feed(&chunk[..count], &mut |line| heard(listener, line));
+    }
+    let mut heard = locked(&listener.heard);
+    heard.closed = true;
+    heard.stopped |= piped();
+    listener.changed.notify_all();
+}
+
+fn heard(listener: &Listener, line: &[u8]) {
+    let Ok(Value::Object(object)) = serde_json::from_slice::<Value>(line) else {
+        return;
+    };
+    let mut heard = locked(&listener.heard);
+    match object.get("kind").and_then(Value::as_str) {
+        Some("stop") => heard.stopped = true,
+        _ => return,
+    }
+    listener.changed.notify_all();
+}
+
+fn piped() -> bool {
+    let mut status: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(IN.load(Ordering::SeqCst), &mut status) } != 0 {
+        return false;
+    }
+    matches!(
+        status.st_mode & libc::S_IFMT,
+        libc::S_IFIFO | libc::S_IFSOCK
+    )
+}
+
 fn speak(event: &Event) {
     let mut line = event.line();
     line.push('\n');
@@ -196,5 +315,10 @@ fn speak(event: &Event) {
 }
 
 pub fn send(event: &Event) {
+    listener();
     speak(event);
+}
+
+pub fn stopped() -> bool {
+    locked(&listener().heard).stopped
 }
