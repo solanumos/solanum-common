@@ -17,4 +17,6 @@ pub mod run;
 pub mod status;
 pub mod sway;
 pub mod theme;
+#[cfg(feature = "tui")]
+pub mod tui;
 pub mod words;
