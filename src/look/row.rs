@@ -31,6 +31,8 @@ trait Control {
     fn spoken(&self, value: &str) -> String {
         value.to_string()
     }
+
+    fn unit(&self, _unit: &str) {}
 }
 
 mod imp {
@@ -180,6 +182,11 @@ impl Row {
             all.push_str(&word.to_lowercase());
         }
         self.state().words.replace(all);
+        self
+    }
+
+    pub fn unit(self, unit: &str) -> Row {
+        self.state().control.unit(unit);
         self
     }
 

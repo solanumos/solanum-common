@@ -14,6 +14,7 @@ const SETTLE: Duration = Duration::from_millis(400);
 struct Slider {
     scale: gtk::Scale,
     reading: gtk::Label,
+    unit: RefCell<String>,
     settle: RefCell<Option<glib::SourceId>>,
 }
 
@@ -26,7 +27,10 @@ impl Slider {
     }
 
     fn shown(&self, value: f64) -> String {
-        awk::text(value)
+        match self.unit.borrow().as_str() {
+            "" => awk::text(value),
+            unit => format!("{} {unit}", awk::text(value)),
+        }
     }
 
     fn read(&self) {
@@ -96,6 +100,11 @@ impl Control for Slider {
     fn spoken(&self, _: &str) -> String {
         self.shown(self.snapped())
     }
+
+    fn unit(&self, unit: &str) {
+        self.unit.replace(unit.to_string());
+        self.read();
+    }
 }
 
 impl Row {
@@ -112,6 +121,7 @@ impl Row {
         let slider = Slider {
             scale: scale.clone(),
             reading: reading.clone(),
+            unit: RefCell::default(),
             settle: RefCell::default(),
         };
         slider.read();
