@@ -1,6 +1,7 @@
 mod css;
 mod layer;
 mod marks;
+mod row;
 
 use std::sync::OnceLock;
 
@@ -8,6 +9,7 @@ pub use gtk4 as gtk;
 pub use gtk4_layer_shell as layer_shell;
 pub use layer::{Edge, Layer, layer, reserve};
 pub use marks::{Mark, Tone, dither, hatch};
+pub use row::Row;
 
 use gtk::glib;
 use gtk::prelude::*;
@@ -27,4 +29,12 @@ pub fn start(app: &gtk::Application, name: &str) {
 
 fn name() -> &'static str {
     NAME.get().map_or("look", String::as_str)
+}
+
+fn caption(text: &str, class: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.add_css_class(class);
+    label.set_xalign(0.0);
+    label.set_wrap(true);
+    label
 }
