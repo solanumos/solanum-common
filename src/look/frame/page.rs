@@ -1,10 +1,12 @@
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk4 as gtk;
 
-use crate::look::caption;
+use super::Weak;
 use crate::look::row::Row;
+use crate::look::{Weakly, caption};
 
 #[derive(Clone)]
 pub struct Page(pub(super) Rc<Sheet>);
@@ -16,19 +18,35 @@ pub(super) struct Sheet {
     pub(super) group: String,
     pub(super) entry: gtk::ListBoxRow,
     pub(super) section: gtk::Box,
+    pub(super) title: gtk::Label,
     pub(super) list: gtk::ListBox,
+    frame: Weak,
 }
 
 impl Page {
-    pub(super) fn new([id, label, help, group]: [&str; 4]) -> Page {
+    pub(super) fn new(
+        frame: Weak,
+        [id, label, help, group]: [&str; 4],
+        query: Rc<RefCell<Vec<String>>>,
+    ) -> Page {
         let entry = gtk::ListBoxRow::new();
         entry.set_child(Some(&caption(label, "page")));
         entry.update_property(&[gtk::accessible::Property::Label(label)]);
+        let title = caption(label, "heading");
         let list = gtk::ListBox::new();
         list.add_css_class("rows");
         list.set_selection_mode(gtk::SelectionMode::None);
         list.update_property(&[gtk::accessible::Property::Label(label)]);
+        let page_name = label.to_lowercase();
+        list.set_filter_func(move |row| {
+            let words = query.borrow();
+            words.is_empty()
+                || row
+                    .downcast_ref::<Row>()
+                    .is_none_or(|row| row.matches(&words, &page_name))
+        });
         let section = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        section.append(&title);
         section.append(&list);
         Page(Rc::new(Sheet {
             id: id.to_string(),
@@ -37,7 +55,9 @@ impl Page {
             group: group.to_string(),
             entry,
             section,
+            title,
             list,
+            frame,
         }))
     }
 
@@ -47,5 +67,14 @@ impl Page {
 
     pub fn add(&self, row: &Row) {
         self.0.list.append(row);
+        self.0.frame.with(|frame| frame.refresh());
+    }
+
+    pub(super) fn rows(&self) -> Vec<Row> {
+        let children =
+            std::iter::successors(self.0.list.first_child(), |child| child.next_sibling());
+        children
+            .filter_map(|child| child.downcast::<Row>().ok())
+            .collect()
     }
 }

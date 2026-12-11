@@ -31,11 +31,14 @@ impl Weakly<Frame> for Weak {
 }
 
 struct Inner {
+    search: gtk::SearchEntry,
     sidebar: gtk::ListBox,
     title: gtk::Label,
     help: gtk::Label,
     sections: gtk::Box,
+    empty: gtk::Label,
     pages: RefCell<Vec<Page>>,
+    query: Rc<RefCell<Vec<String>>>,
     group: RefCell<String>,
     current: RefCell<String>,
     picked: RefCell<Option<Heard>>,
@@ -59,6 +62,12 @@ impl Frame {
     pub fn new() -> Frame {
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         root.add_css_class("frame");
+        let search = gtk::SearchEntry::new();
+        search.set_placeholder_text(Some(&t("Type to search", &[])));
+        search.set_width_chars(8);
+        search.set_max_width_chars(28);
+        search.update_property(&[gtk::accessible::Property::Label(&t("Search", &[]))]);
+        search.set_key_capture_widget(Some(&root));
         let sidebar = gtk::ListBox::new();
         sidebar.add_css_class("pages");
         sidebar.update_property(&[gtk::accessible::Property::Label(&t("Pages", &[]))]);
@@ -67,11 +76,17 @@ impl Frame {
         content.set_hexpand(true);
         let side = gtk::Box::new(gtk::Orientation::Vertical, 0);
         side.add_css_class("sidebar");
+        side.append(&search);
         side.append(&scrolled(&sidebar));
         root.append(&side);
-        let (title, help) = (caption("", "title"), caption("", "help"));
+        let (title, help, empty) = (
+            caption("", "title"),
+            caption("", "help"),
+            caption("", "help"),
+        );
         let sections = gtk::Box::new(gtk::Orientation::Vertical, 24);
         sections.add_css_class("sections");
+        sections.append(&empty);
         for part in [
             title.upcast_ref(),
             help.upcast_ref(),
@@ -83,11 +98,14 @@ impl Frame {
         let frame = Frame {
             root,
             inner: Rc::new(Inner {
+                search,
                 sidebar,
                 title,
                 help,
                 sections,
+                empty,
                 pages: RefCell::default(),
+                query: Rc::default(),
                 group: RefCell::default(),
                 current: RefCell::default(),
                 picked: RefCell::default(),
@@ -116,10 +134,18 @@ impl Frame {
         inner.sidebar.set_header_func(move |entry, before| {
             frame.with(|frame| frame.head(entry, before));
         });
+        let frame = self.weak();
+        inner
+            .search
+            .connect_search_changed(move |_| frame.with(|frame| frame.layout()));
     }
 
     pub fn widget(&self) -> &gtk::Box {
         &self.root
+    }
+
+    fn focused(&self) -> Option<gtk::Widget> {
+        self.root.root().and_then(|root| root.focus())
     }
 
     pub fn group(&self, label: &str) {
@@ -129,7 +155,7 @@ impl Frame {
     pub fn page(&self, id: &str, label: &str, help: &str) -> Page {
         let inner = &self.inner;
         let group = inner.group.borrow().clone();
-        let page = Page::new([id, label, help, &group]);
+        let page = Page::new(self.weak(), [id, label, help, &group], inner.query.clone());
         inner.sections.append(&page.0.section);
         inner.sidebar.append(&page.0.entry);
         inner.pages.borrow_mut().push(page.clone());
@@ -156,6 +182,9 @@ impl Frame {
             return;
         };
         let changed = inner.current.replace(id.to_string()) != id;
+        if !inner.search.text().is_empty() {
+            inner.search.set_text("");
+        }
         if inner.sidebar.selected_row().as_ref() != Some(&page.0.entry) {
             inner.sidebar.select_row(Some(&page.0.entry));
         }
@@ -172,6 +201,11 @@ impl Frame {
 
     pub fn on_page(&self, picked: impl Fn(&str) + 'static) {
         self.inner.picked.replace(Some(Rc::new(picked)));
+    }
+
+    pub fn search(&self, text: &str) {
+        self.inner.search.set_text(text);
+        self.layout();
     }
 
     fn head(&self, entry: &gtk::ListBoxRow, before: Option<&gtk::ListBoxRow>) {
@@ -202,9 +236,28 @@ impl Frame {
 
     fn layout(&self) {
         let inner = &self.inner;
+        let query = inner.search.text().trim().to_lowercase();
+        let words: Vec<String> = query.split_whitespace().map(String::from).collect();
         let current = self.current();
         let pages = inner.pages.borrow().clone();
-        let page = pages.iter().find(|page| page.0.id == current);
+        inner.query.replace(words);
+        for page in &pages {
+            page.0.list.invalidate_filter();
+        }
+        let searching = !query.is_empty();
+        let page = pages.iter().find(|page| page.0.id == current && !searching);
+        if searching {
+            inner.title.set_text(&t("Matching %s", &[&query]));
+            inner.empty.set_text(&t("Nothing matches %s", &[&query]));
+            inner.sidebar.unselect_all();
+            if !self
+                .focused()
+                .is_some_and(|focus| focus.is_ancestor(&inner.search))
+            {
+                inner.search.grab_focus();
+                inner.search.set_position(-1);
+            }
+        }
         if let Some(page) = page {
             inner.title.set_text(&page.0.label);
             inner.help.set_text(&page.0.help);
@@ -220,10 +273,19 @@ impl Frame {
 
     fn refresh(&self) {
         let inner = &self.inner;
+        let searching = !inner.query.borrow().is_empty();
         let current = self.current();
+        let mut found = false;
         for page in inner.pages.borrow().iter() {
-            let shown = page.0.id == current;
+            let any = page
+                .rows()
+                .iter()
+                .any(|row| row.get_visible() && row.is_child_visible());
+            let shown = if searching { any } else { page.0.id == current };
+            page.0.title.set_visible(searching);
             page.0.section.set_visible(shown);
+            found |= any;
         }
+        inner.empty.set_visible(searching && !found);
     }
 }

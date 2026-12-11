@@ -50,6 +50,7 @@ struct State {
     help: gtk::Label,
     mark: Mark,
     value: RefCell<String>,
+    words: RefCell<String>,
 }
 
 impl Row {
@@ -94,6 +95,7 @@ impl Row {
             help,
             mark,
             value: RefCell::new(value),
+            words: RefCell::new(label.to_lowercase()),
         };
         let _ = row.imp().state.set(state);
         row
@@ -111,6 +113,16 @@ impl Row {
         help.set_text(text);
         help.set_visible(!text.is_empty());
         self.describe();
+        self
+    }
+
+    pub fn keywords(self, words: &[&str]) -> Row {
+        let mut all = self.label().to_lowercase();
+        for word in words {
+            all.push(' ');
+            all.push_str(&word.to_lowercase());
+        }
+        self.state().words.replace(all);
         self
     }
 
@@ -159,5 +171,12 @@ impl Row {
             .collect::<Vec<_>>();
         said.extend(Some(state.help.text().to_string()).filter(|help| !help.is_empty()));
         self.update_property(&[gtk::accessible::Property::Description(&said.join(". "))]);
+    }
+
+    pub(super) fn matches(&self, words: &[String], page: &str) -> bool {
+        let all = self.state().words.borrow();
+        words
+            .iter()
+            .all(|word| all.contains(word.as_str()) || page.contains(word.as_str()))
     }
 }
