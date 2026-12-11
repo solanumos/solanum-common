@@ -1,4 +1,5 @@
 mod css;
+mod dialog;
 mod frame;
 mod layer;
 mod marks;
@@ -6,6 +7,7 @@ mod row;
 
 use std::sync::OnceLock;
 
+pub use dialog::choose;
 pub use frame::{Frame, Page};
 pub use gtk4 as gtk;
 pub use gtk4_layer_shell as layer_shell;
