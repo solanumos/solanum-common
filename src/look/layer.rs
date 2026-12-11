@@ -1,0 +1,105 @@
+use gtk::gdk;
+use gtk::prelude::*;
+use gtk4 as gtk;
+use gtk4_layer_shell::{KeyboardMode, LayerShell};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    Panel(Edge),
+    Dock(Edge),
+    Overlay,
+    Background,
+}
+
+const ALL: [Edge; 4] = [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right];
+
+impl Edge {
+    fn side(self) -> gtk4_layer_shell::Edge {
+        match self {
+            Edge::Top => gtk4_layer_shell::Edge::Top,
+            Edge::Bottom => gtk4_layer_shell::Edge::Bottom,
+            Edge::Left => gtk4_layer_shell::Edge::Left,
+            Edge::Right => gtk4_layer_shell::Edge::Right,
+        }
+    }
+
+    fn across(self) -> [Edge; 2] {
+        match self {
+            Edge::Top | Edge::Bottom => [Edge::Left, Edge::Right],
+            Edge::Left | Edge::Right => [Edge::Top, Edge::Bottom],
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Edge::Top => "top",
+            Edge::Bottom => "bottom",
+            Edge::Left => "left",
+            Edge::Right => "right",
+        }
+    }
+}
+
+pub fn layer(window: &impl IsA<gtk::Window>, kind: Layer, monitor: Option<&gdk::Monitor>) {
+    use gtk4_layer_shell::Layer as Level;
+    let window = window.as_ref();
+    window.init_layer_shell();
+    window.set_namespace(&format!("solanum-{}", super::name()));
+    if let Some(monitor) = monitor {
+        window.set_monitor(monitor);
+    }
+    window.add_css_class("layer");
+    let (level, anchors, keys, class) = match kind {
+        Layer::Panel(edge) => {
+            let [one, other] = edge.across();
+            let anchors = vec![edge, one, other];
+            (Level::Top, anchors, KeyboardMode::OnDemand, "panel")
+        }
+        Layer::Dock(edge) => (Level::Top, vec![edge], KeyboardMode::OnDemand, "dock"),
+        Layer::Overlay => (
+            Level::Overlay,
+            ALL.to_vec(),
+            KeyboardMode::Exclusive,
+            "overlay",
+        ),
+        Layer::Background => (
+            Level::Background,
+            ALL.to_vec(),
+            KeyboardMode::None,
+            "background",
+        ),
+    };
+    window.set_layer(level);
+    for edge in anchors {
+        window.set_anchor(edge.side(), true);
+    }
+    window.set_keyboard_mode(keys);
+    window.add_css_class(class);
+    match kind {
+        Layer::Panel(edge) => {
+            window.auto_exclusive_zone_enable();
+            window.add_css_class(edge.word());
+        }
+        Layer::Dock(edge) => {
+            window.set_exclusive_zone(0);
+            window.add_css_class(edge.word());
+        }
+        Layer::Overlay | Layer::Background => window.set_exclusive_zone(-1),
+    }
+}
+
+pub fn reserve(window: &impl IsA<gtk::Window>, room: bool) {
+    if room {
+        window.auto_exclusive_zone_enable();
+    } else {
+        window.set_exclusive_zone(0);
+    }
+}
