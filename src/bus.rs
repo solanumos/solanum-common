@@ -1,0 +1,115 @@
+use std::future::Future;
+use std::io;
+use std::pin::pin;
+use std::time::Duration;
+
+pub use zbus;
+use zbus::export::futures_util::future::{Either, select};
+use zbus::export::serde::de::DeserializeOwned;
+use zbus::proxy::{Builder, CacheProperties};
+use zbus::zvariant::{DynamicType, Type};
+use zbus::{Connection, Proxy};
+
+pub const LIMIT: Duration = Duration::from_secs(5);
+const DAEMON: &str = "org.freedesktop.DBus";
+const DAEMON_PATH: &str = "/org/freedesktop/DBus";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Which {
+    System,
+    Session,
+}
+
+#[derive(Clone, Debug)]
+pub struct Bus {
+    connection: Connection,
+    limit: Duration,
+}
+
+fn failed(error: zbus::Error) -> io::Error {
+    io::Error::other(error.to_string())
+}
+
+pub(crate) fn within<T>(
+    limit: Duration,
+    work: impl Future<Output = zbus::Result<T>>,
+) -> io::Result<T> {
+    zbus::block_on(async {
+        let work = pin!(work);
+        let timer = pin!(async_io::Timer::after(limit));
+        match select(work, timer).await {
+            Either::Left((done, _)) => done.map_err(failed),
+            Either::Right(_) => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("the bus gave no answer in {} ms", limit.as_millis()),
+            )),
+        }
+    })
+}
+
+impl Bus {
+    fn open(which: Which, limit: Duration) -> io::Result<Bus> {
+        let connection = within(limit, async {
+            match which {
+                Which::System => Connection::system().await,
+                Which::Session => Connection::session().await,
+            }
+        })?;
+        Ok(Bus { connection, limit })
+    }
+
+    pub fn system() -> io::Result<Bus> {
+        Bus::open(Which::System, LIMIT)
+    }
+
+    pub fn session() -> io::Result<Bus> {
+        Bus::open(Which::Session, LIMIT)
+    }
+
+    pub fn within(&self, limit: Duration) -> Bus {
+        Bus {
+            limit,
+            ..self.clone()
+        }
+    }
+
+    pub fn limit(&self) -> Duration {
+        self.limit
+    }
+
+    pub fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    pub fn call<B, R>(
+        &self,
+        service: &str,
+        path: &str,
+        interface: &str,
+        method: &str,
+        body: &B,
+    ) -> io::Result<R>
+    where
+        B: zbus::export::serde::Serialize + DynamicType,
+        R: DeserializeOwned + Type,
+    {
+        within(self.limit, async {
+            let proxy: Proxy = Builder::new(&self.connection)
+                .destination(service)?
+                .path(path)?
+                .interface(interface)?
+                .cache_properties(CacheProperties::No)
+                .build()
+                .await?;
+            proxy.call(method, body).await
+        })
+    }
+
+    pub fn names(&self) -> io::Result<Vec<String>> {
+        self.call(DAEMON, DAEMON_PATH, DAEMON, "ListNames", &())
+    }
+
+    pub fn has(&self, name: &str) -> io::Result<bool> {
+        self.call(DAEMON, DAEMON_PATH, DAEMON, "NameHasOwner", &(name,))
+    }
+}
