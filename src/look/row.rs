@@ -1,6 +1,7 @@
 mod plain;
+mod toggle;
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -9,7 +10,7 @@ use gtk::{gdk, glib};
 use gtk4 as gtk;
 
 use super::marks::{Mark, told};
-use super::{Hint, caption};
+use super::{Heard, Hint, caption};
 use crate::log;
 use crate::status::Status;
 
@@ -22,6 +23,10 @@ trait Control {
 
     fn key(&self, _row: &Row, _key: gdk::Key, _shift: bool) -> bool {
         false
+    }
+
+    fn spoken(&self, value: &str) -> String {
+        value.to_string()
     }
 }
 
@@ -40,7 +45,13 @@ mod imp {
         type ParentType = gtk::ListBoxRow;
     }
 
-    impl ObjectImpl for Row {}
+    impl ObjectImpl for Row {
+        fn dispose(&self) {
+            if let Some(state) = self.state.get() {
+                state.changed.take();
+            }
+        }
+    }
 
     impl WidgetImpl for Row {}
     impl ListBoxRowImpl for Row {}
@@ -58,7 +69,9 @@ struct State {
     help: gtk::Label,
     mark: Mark,
     value: RefCell<String>,
+    changed: RefCell<Option<Heard>>,
     words: RefCell<String>,
+    quiet: Cell<bool>,
 }
 
 impl Row {
@@ -103,7 +116,9 @@ impl Row {
             help,
             mark,
             value: RefCell::new(value),
+            changed: RefCell::default(),
             words: RefCell::new(label.to_lowercase()),
+            quiet: Cell::new(false),
         };
         let _ = row.imp().state.set(state);
         row
@@ -114,6 +129,13 @@ impl Row {
             .state
             .get()
             .expect("a row is made by one of its kinds")
+    }
+
+    fn labels(&self, widget: &impl IsA<gtk::Accessible>) {
+        widget.update_relation(&[gtk::accessible::Relation::LabelledBy(&[self
+            .state()
+            .name
+            .upcast_ref()])]);
     }
 
     pub fn help(self, text: &str) -> Row {
@@ -134,6 +156,11 @@ impl Row {
         self
     }
 
+    pub fn on_change(self, changed: impl Fn(&str) + 'static) -> Row {
+        self.state().changed.replace(Some(Rc::new(changed)));
+        self
+    }
+
     pub fn label(&self) -> String {
         self.state().name.text().to_string()
     }
@@ -143,7 +170,7 @@ impl Row {
     }
 
     pub fn set(&self, value: &str) {
-        let stored = self.state().control.set(value);
+        let stored = self.quietly(|| self.state().control.set(value));
         match stored {
             Some(stored) => {
                 self.state().value.replace(stored);
@@ -179,6 +206,35 @@ impl Row {
             .collect::<Vec<_>>();
         said.extend(Some(state.help.text().to_string()).filter(|help| !help.is_empty()));
         self.update_property(&[gtk::accessible::Property::Description(&said.join(". "))]);
+    }
+
+    fn quietly<R>(&self, change: impl FnOnce() -> R) -> R {
+        let quiet = &self.state().quiet;
+        let was = quiet.replace(true);
+        let result = change();
+        quiet.set(was);
+        result
+    }
+
+    fn report(&self, value: String) {
+        self.state().value.replace(value.clone());
+        self.tell(&value);
+    }
+
+    fn tell(&self, value: &str) {
+        let state = self.state();
+        if state.quiet.get() {
+            return;
+        }
+        self.say(&state.control.spoken(value));
+        let changed = state.changed.borrow().clone();
+        if let Some(changed) = changed {
+            changed(value);
+        }
+    }
+
+    fn say(&self, text: &str) {
+        self.announce(text, gtk::AccessibleAnnouncementPriority::Medium);
     }
 
     pub(super) fn activated(&self) {
