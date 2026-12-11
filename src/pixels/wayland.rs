@@ -327,8 +327,8 @@ struct State<P: Program> {
     fractions: Option<WpFractionalScaleManagerV1>,
     shown: Vec<Shown>,
     screens: Vec<(WlOutput, Screen, Vec<Surface>)>,
-    keyboard: Option<WlKeyboard>,
-    pointer: Option<WlPointer>,
+    keyboards: Vec<(WlSeat, WlKeyboard)>,
+    pointers: Vec<(WlSeat, WlPointer)>,
     modifiers: Modifiers,
     repeat: Option<(Duration, Duration)>,
     repeating: Option<Repeating>,
@@ -400,8 +400,8 @@ fn run<P: Program>(program: P, name: &str, locking: bool) -> io::Result<()> {
         fractions,
         shown: Vec::new(),
         screens: Vec::new(),
-        keyboard: None,
-        pointer: None,
+        keyboards: Vec::new(),
+        pointers: Vec::new(),
         modifiers: Modifiers::default(),
         repeat: Some((Duration::from_millis(600), Duration::from_millis(40))),
         repeating: None,
@@ -746,6 +746,28 @@ impl<P: Program> State<P> {
         }
     }
 
+    fn drop_keyboard(&mut self, seat: &WlSeat) {
+        let Some(at) = self.keyboards.iter().position(|(each, _)| each == seat) else {
+            return;
+        };
+        let (_, keyboard) = self.keyboards.remove(at);
+        let held = self
+            .repeating
+            .as_ref()
+            .is_some_and(|repeating| repeating.keyboard == keyboard);
+        if held {
+            self.stop_repeat();
+        }
+        keyboard.release();
+    }
+
+    fn drop_pointer(&mut self, seat: &WlSeat) {
+        if let Some(at) = self.pointers.iter().position(|(each, _)| each == seat) {
+            let (_, pointer) = self.pointers.remove(at);
+            pointer.release();
+        }
+    }
+
     fn key(&mut self, event: KeyEvent, repeat: bool) {
         let input = Input::Key(Key {
             sym: event.keysym,
@@ -899,11 +921,19 @@ impl<P: Program> SeatHandler for State<P> {
         seat: WlSeat,
         capability: Capability,
     ) {
-        if capability == Capability::Keyboard && self.keyboard.is_none() {
-            self.keyboard = self.seats.get_keyboard(qh, &seat, None).ok();
+        let keyboard = self.keyboards.iter().any(|(each, _)| *each == seat);
+        if capability == Capability::Keyboard && !keyboard {
+            match self.seats.get_keyboard(qh, &seat, None) {
+                Ok(keyboard) => self.keyboards.push((seat.clone(), keyboard)),
+                Err(error) => log::warn(format_args!("no keys can be read: {error}")),
+            }
         }
-        if capability == Capability::Pointer && self.pointer.is_none() {
-            self.pointer = self.seats.get_pointer(qh, &seat).ok();
+        let pointer = self.pointers.iter().any(|(each, _)| *each == seat);
+        if capability == Capability::Pointer && !pointer {
+            match self.seats.get_pointer(qh, &seat) {
+                Ok(pointer) => self.pointers.push((seat, pointer)),
+                Err(error) => log::warn(format_args!("no pointer can be read: {error}")),
+            }
         }
     }
 
@@ -911,23 +941,21 @@ impl<P: Program> SeatHandler for State<P> {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: WlSeat,
+        seat: WlSeat,
         capability: Capability,
     ) {
         if capability == Capability::Keyboard {
-            self.stop_repeat();
-            if let Some(keyboard) = self.keyboard.take() {
-                keyboard.release();
-            }
+            self.drop_keyboard(&seat);
         }
         if capability == Capability::Pointer {
-            if let Some(pointer) = self.pointer.take() {
-                pointer.release();
-            }
+            self.drop_pointer(&seat);
         }
     }
 
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
+        self.drop_keyboard(&seat);
+        self.drop_pointer(&seat);
+    }
 }
 
 impl<P: Program> KeyboardHandler for State<P> {
