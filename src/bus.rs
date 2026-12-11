@@ -14,6 +14,7 @@ use zbus::zvariant::{DynamicType, ObjectPath, OwnedValue, Type, Value};
 use zbus::{Connection, MatchRule, Message, MessageStream, Proxy};
 
 pub mod bluez;
+pub mod dunst;
 pub mod logind;
 pub mod mpris;
 pub mod network;
