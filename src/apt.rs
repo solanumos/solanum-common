@@ -1,20 +1,37 @@
 use std::collections::HashSet;
 use std::ffi::CStr;
+use std::fmt;
+use std::fs::{self, OpenOptions};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::events::{self, Ending, Event, Hold, Kind, Lines};
+use crate::lock;
 use crate::privilege::{FAILED, REFUSED};
 use crate::run::{Limit, Output, Watcher};
 use crate::words::t;
 
 pub const LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
+const WAITING: Duration = Duration::from_secs(10 * 60);
+const PAUSE: Duration = Duration::from_secs(2);
+const FINISHING: Duration = Duration::from_secs(30 * 60);
 const SIMULATING: u64 = 120;
 const ASKING: u64 = 20;
 const MOST: usize = 16 * 1024 * 1024;
+const LONGEST: u64 = 256 * 1024 * 1024;
+const UPDATES: &str = "var/lib/dpkg/updates";
+const STATUS: &str = "var/lib/dpkg/status";
+const LOCKS: [&str; 4] = [
+    "var/lib/dpkg/lock-frontend",
+    "var/lib/dpkg/lock",
+    "var/lib/apt/lists/lock",
+    "var/cache/apt/archives/lock",
+];
 const OPTIONS: [&str; 9] = [
     "-y",
     "-o",
@@ -31,6 +48,13 @@ const QUIET: [(&str, &str); 4] = [
     ("NEEDRESTART_MODE", "a"),
     ("NEEDRESTART_SUSPEND", "1"),
     ("APT_LISTCHANGES_FRONTEND", "none"),
+];
+const HALF: [&str; 5] = [
+    "half-installed",
+    "unpacked",
+    "half-configured",
+    "triggers-awaited",
+    "triggers-pending",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +82,12 @@ pub struct Plan {
     pub upgrade: Vec<String>,
     pub remove: Vec<String>,
     pub refused: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Holder {
+    pub pid: u32,
+    pub name: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +156,15 @@ fn stopped() -> Ending {
     Ending {
         stopped: true,
         ..Ending::default()
+    }
+}
+
+impl fmt::Display for Holder {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        if self.name.is_empty() {
+            return formatter.write_str(&t("another program", &[]));
+        }
+        write!(formatter, "{} (process {})", self.name, self.pid)
     }
 }
 
@@ -212,6 +251,44 @@ impl Run {
     fn capture(&self, limit: Limit, program: &str, args: &[String]) -> io::Result<Output> {
         let (program, args) = self.program(program, args);
         limit.english().capture(&program, &args)
+    }
+
+    pub fn holder(&self) -> Option<Holder> {
+        LOCKS.iter().find_map(|path| {
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(self.at(path))
+                .ok()?;
+            let pid = u32::try_from(lock::owner(&file).ok()??).unwrap_or(0);
+            let name = fs::read_to_string(format!("/proc/{pid}/comm"))
+                .map(|name| name.trim().to_string())
+                .unwrap_or_default();
+            Some(Holder { pid, name })
+        })
+    }
+
+    pub fn interrupted(&self) -> bool {
+        if self.holder().is_some() {
+            return false;
+        }
+        let journal = fs::read_dir(self.at(UPDATES)).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        });
+        journal
+            || crate::fs::read_text(&self.at(STATUS), LONGEST).is_ok_and(|text| {
+                text.lines()
+                    .filter_map(|line| line.strip_prefix("Status:"))
+                    .any(|status| {
+                        let words: Vec<&str> = status.split_whitespace().collect();
+                        words.get(1) == Some(&"reinstreq")
+                            || words.get(2).is_some_and(|state| HALF.contains(state))
+                    })
+            })
     }
 
     fn kept(&self, name: &str) -> bool {
@@ -435,6 +512,10 @@ impl Run {
             each(Event::new(Kind::Fail, &error.to_string()));
             return Err(ending(REFUSED));
         }
+        self.free(each, &stopped)?;
+        if self.changes() && self.interrupted() {
+            self.finish(each);
+        }
         if stopped() {
             each(Event::new(Kind::Skip, &t("Stopped, nothing changed", &[])));
             return Err(self::stopped());
@@ -479,6 +560,66 @@ impl Run {
         each(Event::progress(&self.finished(), 100, 100));
         each(Event::new(Kind::Ok, &self.finished()));
         Ok(())
+    }
+
+    fn free(&self, each: &mut dyn FnMut(Event), stopped: &dyn Fn() -> bool) -> Result<(), Ending> {
+        let started = Instant::now();
+        let mut said = false;
+        while let Some(holder) = self.holder() {
+            if !said {
+                said = true;
+                each(Event::new(
+                    Kind::Busy,
+                    &t("Waiting for %s to finish", &[&holder]),
+                ));
+            }
+            if stopped() {
+                each(Event::new(Kind::Skip, &t("Stopped, nothing changed", &[])));
+                return Err(self::stopped());
+            }
+            if started.elapsed() >= WAITING {
+                each(Event::new(
+                    Kind::Fail,
+                    &t(
+                        "%s went on for 10 minutes, so nothing changed: try again once it ends",
+                        &[&holder],
+                    ),
+                ));
+                return Err(ending(FAILED));
+            }
+            thread::sleep(PAUSE);
+        }
+        if said {
+            each(Event::new(Kind::Done, ""));
+        }
+        Ok(())
+    }
+
+    fn finish(&self, each: &mut dyn FnMut(Event)) {
+        let _held = events::hold();
+        each(Event::new(
+            Kind::Busy,
+            &t("Finishing what dpkg left undone", &[]),
+        ));
+        let args: Vec<String> = ["--force-confdef", "--force-confold", "--configure", "-a"]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        let (ending, _) = self.follow("dpkg", &args, FINISHING, None, each, &|| false);
+        if ending.ok() {
+            each(Event::new(
+                Kind::Ok,
+                &t("Finished what dpkg left undone", &[]),
+            ));
+        } else {
+            each(Event::new(
+                Kind::Warn,
+                &t(
+                    "Finishing what dpkg left undone failed, so apt-get tries anyway",
+                    &[],
+                ),
+            ));
+        }
     }
 
     fn apt(&self, each: &mut dyn FnMut(Event), stopped: &dyn Fn() -> bool) -> Ending {
