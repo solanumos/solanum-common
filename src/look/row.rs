@@ -9,7 +9,9 @@ use gtk::subclass::prelude::*;
 use gtk4 as gtk;
 
 use super::caption;
+use super::marks::{Mark, told};
 use crate::log;
+use crate::status::Status;
 
 trait Control {
     fn set(&self, value: &str) -> Option<String>;
@@ -46,6 +48,7 @@ struct State {
     control: Rc<dyn Control>,
     name: gtk::Label,
     help: gtk::Label,
+    mark: Mark,
     value: RefCell<String>,
 }
 
@@ -60,6 +63,11 @@ impl Row {
         let row: Row = glib::Object::new();
         row.add_css_class(class);
         row.update_property(&[gtk::accessible::Property::Label(label)]);
+        let mark = Mark::new(Status::NotRun);
+        mark.widget().set_visible(false);
+        mark.widget().set_valign(gtk::Align::Center);
+        mark.widget()
+            .update_state(&[gtk::accessible::State::Hidden(true)]);
         let (name, help) = (caption(label, "label"), caption("", "help"));
         help.set_visible(false);
         let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -74,6 +82,7 @@ impl Row {
             right.append(*widget);
         }
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+        line.append(mark.widget());
         line.append(&text);
         line.append(&right);
         let column = gtk::Box::new(gtk::Orientation::Vertical, 16);
@@ -83,6 +92,7 @@ impl Row {
             control: Rc::new(control),
             name,
             help,
+            mark,
             value: RefCell::new(value),
         };
         let _ = row.imp().state.set(state);
@@ -100,6 +110,7 @@ impl Row {
         let help = &self.state().help;
         help.set_text(text);
         help.set_visible(!text.is_empty());
+        self.describe();
         self
     }
 
@@ -123,5 +134,30 @@ impl Row {
                 self.value()
             )),
         }
+    }
+
+    pub fn status(&self, status: Option<Status>) {
+        let mark = &self.state().mark;
+        mark.widget().set_visible(status.is_some());
+        if let Some(status) = status {
+            mark.set(status);
+        }
+        if status == Some(Status::Fail) {
+            self.add_css_class("critical");
+        } else {
+            self.remove_css_class("critical");
+        }
+        self.describe();
+    }
+
+    fn describe(&self) {
+        let state = self.state();
+        let shown = state.mark.widget().get_visible();
+        let mut said = shown
+            .then(|| told(state.mark.status()))
+            .into_iter()
+            .collect::<Vec<_>>();
+        said.extend(Some(state.help.text().to_string()).filter(|help| !help.is_empty()));
+        self.update_property(&[gtk::accessible::Property::Description(&said.join(". "))]);
     }
 }
