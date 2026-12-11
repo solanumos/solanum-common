@@ -37,6 +37,11 @@ struct Inner {
     plain: bool,
     search: gtk::SearchEntry,
     sidebar: gtk::ListBox,
+    side: gtk::Box,
+    content: gtk::Box,
+    room: gtk::ScrolledWindow,
+    span: Cell<i32>,
+    fitting: Cell<bool>,
     title: gtk::Label,
     help: gtk::Label,
     sections: gtk::Box,
@@ -92,11 +97,11 @@ impl Frame {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content.add_css_class("content");
         content.set_hexpand(true);
+        let side = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        side.add_css_class("sidebar");
         if plain {
             content.append(&search);
         } else {
-            let side = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            side.add_css_class("sidebar");
             side.append(&search);
             side.append(&scrolled(&sidebar));
             root.append(&side);
@@ -125,13 +130,26 @@ impl Frame {
         ] {
             content.append(part);
         }
-        root.append(&content);
+        let room = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::External)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_width(true)
+            .hexpand(true)
+            .vexpand(true)
+            .child(&content)
+            .build();
+        root.append(&room);
         let frame = Frame {
             root,
             inner: Rc::new(Inner {
                 plain,
                 search,
                 sidebar,
+                side,
+                content,
+                room,
+                span: Cell::new(0),
+                fitting: Cell::new(false),
                 title,
                 help,
                 sections,
@@ -162,6 +180,11 @@ impl Frame {
         let kept = self.inner.clone();
         self.root.connect_destroy(move |_| kept.end());
         let inner = &self.inner;
+        let frame = self.weak();
+        inner
+            .room
+            .hadjustment()
+            .connect_changed(move |_| frame.with(|frame| frame.refit()));
         let frame = self.weak();
         inner.sidebar.connect_row_selected(move |_, entry| {
             if let Some(entry) = entry {
@@ -372,6 +395,43 @@ impl Frame {
         inner.empty.set_visible(searching && !found);
         if lost {
             self.enter_rows();
+        }
+    }
+}
+
+impl Frame {
+    fn refit(&self) {
+        if self.inner.plain || self.inner.fitting.replace(true) {
+            return;
+        }
+        let frame = self.weak();
+        glib::idle_add_local_once(move || frame.with(|frame| frame.fit()));
+    }
+
+    fn fit(&self) {
+        let inner = &self.inner;
+        inner.fitting.set(false);
+        let room = inner.room.hadjustment();
+        let narrow = self.root.orientation() == gtk::Orientation::Vertical;
+        let least = inner.content.measure(gtk::Orientation::Horizontal, -1).0;
+        let wanted = if narrow {
+            room.page_size() < f64::from(inner.span.get() + least)
+        } else {
+            room.upper() > room.page_size() + 0.5
+        };
+        if wanted == narrow {
+            return;
+        }
+        if wanted {
+            inner.span.set(inner.side.width());
+            self.root.set_orientation(gtk::Orientation::Vertical);
+            self.root.add_css_class("narrow");
+        } else {
+            self.root.set_orientation(gtk::Orientation::Horizontal);
+            self.root.remove_css_class("narrow");
+        }
+        if let Some(list) = inner.sidebar.parent().and_then(|view| view.parent()) {
+            list.set_visible(!wanted);
         }
     }
 }

@@ -168,7 +168,7 @@ impl Frame {
     fn to_sidebar(&self) -> bool {
         let sidebar = &self.inner.sidebar;
         let entry = sidebar.selected_row().or_else(|| sidebar.row_at_index(0));
-        entry.is_some_and(|entry| entry.grab_focus())
+        sidebar.is_mapped() && entry.is_some_and(|entry| entry.grab_focus())
     }
 
     fn leave(&self) {

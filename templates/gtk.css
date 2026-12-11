@@ -520,6 +520,10 @@ box.sidebar {
   box-shadow: inset -1px 0 0 0 {{ line }};
 }
 
+box.narrow > box.sidebar {
+  box-shadow: inset 0 -1px 0 0 {{ line }};
+}
+
 box.sidebar > entry,
 box.content > entry {
   margin: 16px;
