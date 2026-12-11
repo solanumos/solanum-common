@@ -59,13 +59,11 @@ fn placeholders(text: &str) -> Vec<&str> {
     let mut found = Vec::new();
     let mut rest = text;
     while let Some(at) = rest.find('%') {
-        match rest.get(at..at + 2) {
-            Some(verb @ ("%s" | "%d")) => {
-                found.push(verb);
-                rest = &rest[at + 2..];
-            }
-            _ => rest = &rest[at + 1..],
+        let verb = rest.get(at..at + 2);
+        if let Some(verb @ ("%s" | "%d")) = verb {
+            found.push(verb);
         }
+        rest = &rest[at + verb.map_or(1, str::len)..];
     }
     found
 }
@@ -174,6 +172,10 @@ pub fn t(english: &str, values: &[&dyn Display]) -> String {
                     Some(value) => out.push_str(&value.to_string()),
                     None => out.push_str(&rest[at..at + 2]),
                 }
+                rest = &rest[at + 2..];
+            }
+            Some("%%") => {
+                out.push('%');
                 rest = &rest[at + 2..];
             }
             _ => {
