@@ -193,6 +193,39 @@ fn include(line: &[u8]) -> Option<&[u8]> {
     Some(&rest[..=end])
 }
 
+fn refused(pattern: &[u8]) -> bool {
+    let starts = |at: usize| {
+        pattern
+            .get(at)
+            .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
+    };
+    let mut at = 0;
+    while let Some(&byte) = pattern.get(at) {
+        at += 1;
+        match byte {
+            b'$' if pattern.get(at) == Some(&b'{') => {
+                let length = pattern[at + 1..]
+                    .iter()
+                    .take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_')
+                    .count();
+                if !starts(at + 1) || pattern.get(at + 1 + length) != Some(&b'}') {
+                    return true;
+                }
+                at += length + 2;
+            }
+            b'$' if pattern
+                .get(at)
+                .is_some_and(|byte| byte.is_ascii_digit() || b"$?#*@!-[".contains(byte)) =>
+            {
+                return true;
+            }
+            b'{' | b'}' | b'|' | b'&' | b';' | b'<' | b'>' | b'(' | b')' | b'`' => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn variables(text: &[u8]) -> Vec<u8> {
     let mut done = Vec::new();
     let mut rest = text;
@@ -259,6 +292,9 @@ impl Expansion {
         }
         if rest.last().is_some_and(quote) {
             rest = &rest[..rest.len() - 1];
+        }
+        if refused(rest) {
+            return;
         }
         let rest = match rest.strip_prefix(b"~") {
             Some(tail) => {
