@@ -13,6 +13,8 @@ use zbus::proxy::{Builder, CacheProperties, MethodFlags};
 use zbus::zvariant::{DynamicType, OwnedValue, Type, Value};
 use zbus::{Connection, MatchRule, Message, MessageStream, Proxy};
 
+pub mod logind;
+
 pub const LIMIT: Duration = Duration::from_secs(5);
 pub const ASKING: Duration = Duration::from_secs(300);
 const DAEMON: &str = "org.freedesktop.DBus";
@@ -21,6 +23,13 @@ const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const QUEUED: usize = 256;
 
 pub type Props = HashMap<String, OwnedValue>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Allowed {
+    Yes,
+    Ask,
+    No,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Which {
