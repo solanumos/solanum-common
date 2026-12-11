@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak as Gone};
 
 use gtk::prelude::*;
 use gtk4 as gtk;
@@ -10,6 +10,9 @@ use crate::look::{Weakly, caption};
 
 #[derive(Clone)]
 pub struct Page(pub(super) Rc<Sheet>);
+
+#[derive(Clone, Default)]
+pub struct WeakPage(Gone<Sheet>);
 
 pub(super) struct Sheet {
     pub(super) id: String,
@@ -99,6 +102,10 @@ impl Page {
 
     pub fn id(&self) -> &str {
         &self.0.id
+    }
+
+    pub fn downgrade(&self) -> WeakPage {
+        WeakPage(Rc::downgrade(&self.0))
     }
 
     pub fn add(&self, row: &Row) {
@@ -197,5 +204,11 @@ impl Page {
 
     pub(super) fn holds(&self, row: &Row) -> bool {
         row.parent().as_ref() == Some(self.0.list.upcast_ref())
+    }
+}
+
+impl WeakPage {
+    pub fn upgrade(&self) -> Option<Page> {
+        self.0.upgrade().map(Page)
     }
 }

@@ -9,7 +9,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk4 as gtk;
 
-pub use page::Page;
+pub use page::{Page, WeakPage};
 
 use super::row::Row;
 use super::{Heard, Hint, Weakly, caption};
