@@ -283,8 +283,8 @@ impl Expansion {
                 continue;
             };
             let plain = std::fs::metadata(path(&real)).is_ok_and(|info| info.is_file());
-            if plain && readable(&real) && self.seen.insert(real) {
-                self.file(&found, depth + 1);
+            if plain && readable(&real) && self.seen.insert(real.clone()) {
+                self.file(&real, depth + 1);
             }
         }
     }
