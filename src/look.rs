@@ -1,10 +1,12 @@
 mod css;
+mod frame;
 mod layer;
 mod marks;
 mod row;
 
 use std::sync::OnceLock;
 
+pub use frame::{Frame, Page};
 pub use gtk4 as gtk;
 pub use gtk4_layer_shell as layer_shell;
 pub use layer::{Edge, Layer, layer, reserve};
