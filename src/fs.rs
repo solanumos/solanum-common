@@ -12,6 +12,8 @@ const LINKS: usize = 40;
 const COPIES: usize = 100;
 const STALE: Duration = Duration::from_secs(3600);
 const RANDOM: usize = 13;
+const MARK: &str = ".solanum-";
+const TAIL: &str = ".tmp";
 
 fn failed(text: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, text)
@@ -168,21 +170,25 @@ fn base36(mut value: u64) -> String {
 fn temporary(folder: &Path, name: &OsStr) -> PathBuf {
     let mut file = OsString::from(".");
     file.push(name);
-    file.push(".");
+    file.push(MARK);
     file.push(base36(random()));
+    file.push(TAIL);
     folder.join(file)
 }
 
 fn sweep(folder: &Path, name: &OsStr) {
     let mut prefix = b".".to_vec();
     prefix.extend_from_slice(name.as_bytes());
-    prefix.push(b'.');
+    prefix.extend_from_slice(MARK.as_bytes());
     let Ok(entries) = fs::read_dir(folder) else {
         return;
     };
     for entry in entries.flatten() {
         let file = entry.file_name();
         let Some(rest) = file.as_bytes().strip_prefix(prefix.as_slice()) else {
+            continue;
+        };
+        let Some(rest) = rest.strip_suffix(TAIL.as_bytes()) else {
             continue;
         };
         if rest.len() != RANDOM
