@@ -1,8 +1,9 @@
 use std::env;
 use std::error::Error;
-use std::ffi::OsString;
+use std::ffi::{CStr, OsStr, OsString};
 use std::io;
 use std::ops::RangeInclusive;
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 use std::time::Duration;
@@ -36,9 +37,17 @@ pub struct Root {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Caller {
+    pub uid: u32,
+    pub name: String,
+    pub home: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Call {
     pub verb: String,
     pub args: Vec<String>,
+    pub caller: Caller,
 }
 
 struct Verb {
@@ -150,6 +159,40 @@ impl Verb {
     }
 }
 
+fn account(uid: u32) -> Option<(String, PathBuf)> {
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buffer = vec![0 as libc::c_char; 16 * 1024];
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    let code = unsafe {
+        libc::getpwuid_r(
+            uid,
+            &mut entry,
+            buffer.as_mut_ptr(),
+            buffer.len(),
+            &mut found,
+        )
+    };
+    if code != 0 || found.is_null() || entry.pw_name.is_null() || entry.pw_dir.is_null() {
+        return None;
+    }
+    let name = unsafe { CStr::from_ptr(entry.pw_name) }
+        .to_string_lossy()
+        .into_owned();
+    let home = PathBuf::from(OsStr::from_bytes(
+        unsafe { CStr::from_ptr(entry.pw_dir) }.to_bytes(),
+    ));
+    Some((name, home))
+}
+
+fn caller() -> Caller {
+    let uid = ["PKEXEC_UID", "SUDO_UID"]
+        .iter()
+        .find_map(|key| env::var(key).ok()?.trim().parse::<u32>().ok())
+        .unwrap_or_else(|| unsafe { libc::getuid() });
+    let (name, home) = account(uid).unwrap_or_default();
+    Caller { uid, name, home }
+}
+
 fn refused(program: &str, why: &str) -> ExitCode {
     events::send(&Event::new(Kind::Fail, why));
     log::warn(format_args!("{program} refused: {why}"));
@@ -218,6 +261,7 @@ impl Helper {
             eprintln!("{program}: {problem}");
             return ExitCode::from(FAILED as u8);
         }
+        let caller = caller();
         log::start(&program);
         if unsafe { libc::geteuid() } != 0 {
             return refused(&program, &t("%s works only as root", &[&program]));
@@ -240,7 +284,17 @@ impl Helper {
         if let Err(why) = verb.accepts(&args) {
             return refused(&program, &why);
         }
-        log::info(format_args!("Running {} {}", verb.name, args.join(" ")));
+        log::info(format_args!(
+            "{} (uid {}) runs {} {}",
+            if caller.name.is_empty() {
+                "?"
+            } else {
+                &caller.name
+            },
+            caller.uid,
+            verb.name,
+            args.join(" ")
+        ));
         events::send(&Event::new(
             Kind::Busy,
             &t("Run %s as an administrator", &[&verb.name]),
@@ -248,6 +302,7 @@ impl Helper {
         let call = Call {
             verb: verb.name.clone(),
             args,
+            caller,
         };
         let done = (verb.handler)(&call);
         match done {
