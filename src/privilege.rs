@@ -1,7 +1,7 @@
 use std::env;
 use std::error::Error;
 use std::ffi::{CStr, OsStr, OsString};
-use std::io;
+use std::io::{self, Write};
 use std::ops::RangeInclusive;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
@@ -41,6 +41,8 @@ const RAISED: [libc::__rlimit_resource_t; 4] = [
     libc::RLIMIT_DATA,
     libc::RLIMIT_NOFILE,
 ];
+const VENDOR: &str = "SolanumOS";
+const VENDOR_URL: &str = "https://github.com/solanumos";
 
 type Handler = Box<dyn Fn(&Call) -> Result<(), Box<dyn Error>>>;
 
@@ -68,13 +70,18 @@ pub struct Call {
 
 struct Verb {
     name: String,
+    group: String,
+    action: String,
     patterns: Vec<String>,
     takes: Option<RangeInclusive<usize>>,
+    kept: bool,
+    described: Option<(String, String)>,
     handler: Handler,
 }
 
 pub struct Helper {
     name: String,
+    group: String,
     verbs: Vec<Verb>,
     problems: Vec<String>,
 }
@@ -132,6 +139,10 @@ impl Root {
     }
 }
 
+fn plain(text: &str) -> bool {
+    !text.trim().is_empty() && !text.contains(['&', '<'])
+}
+
 impl Verb {
     fn count(&self) -> RangeInclusive<usize> {
         self.takes
@@ -140,7 +151,7 @@ impl Verb {
     }
 
     fn check(&self) -> Result<Vec<Regex>, String> {
-        if !verb_name(&self.name) {
+        if !verb_name(&self.name) || !verb_name(&self.action) {
             return Err(format!("{:?} isn't a verb's name", self.name));
         }
         let count = self.count();
@@ -262,9 +273,15 @@ impl Helper {
     pub fn new(name: &str) -> Helper {
         Helper {
             name: name.to_string(),
+            group: name.to_string(),
             verbs: Vec::new(),
             problems: Vec::new(),
         }
+    }
+
+    pub fn group(mut self, group: &str) -> Helper {
+        self.group = group.to_string();
+        self
     }
 
     pub fn verb(
@@ -280,8 +297,12 @@ impl Helper {
         };
         self.verbs.push(Verb {
             name: name.to_string(),
+            group: self.group.clone(),
+            action: name.to_string(),
             patterns,
             takes: None,
+            kept: false,
+            described: None,
             handler: Box::new(handler),
         });
         self
@@ -308,6 +329,43 @@ impl Helper {
         self
     }
 
+    pub fn kept(mut self) -> Helper {
+        if let Some(verb) = self.last("kept") {
+            verb.kept = true;
+        }
+        self
+    }
+
+    pub fn describe(mut self, description: &str, message: &str) -> Helper {
+        if let Some(verb) = self.last("describe") {
+            verb.described = Some((description.to_string(), message.to_string()));
+        }
+        self
+    }
+
+    fn told(&self, action: &str) -> (String, String) {
+        let described = self
+            .verbs
+            .iter()
+            .filter(|verb| verb.action == action)
+            .find_map(|verb| verb.described.clone());
+        described.unwrap_or_else(|| {
+            (
+                t("Run %s as an administrator", &[&action]),
+                t(
+                    "An administrator's password is needed to run %s",
+                    &[&action],
+                ),
+            )
+        })
+    }
+
+    fn keeps(&self, action: &str) -> bool {
+        self.verbs
+            .iter()
+            .any(|verb| verb.action == action && verb.kept)
+    }
+
     pub fn program(&self) -> String {
         format!("{}-helper", self.name)
     }
@@ -324,11 +382,75 @@ impl Helper {
         }
         for (at, verb) in self.verbs.iter().enumerate() {
             verb.check()?;
+            if !named(&verb.group) {
+                return Err(format!("{:?} isn't a group's name", verb.group));
+            }
             if self.verbs[..at].iter().any(|other| other.name == verb.name) {
                 return Err(format!("{} is there twice", verb.name));
             }
+            let told = self.told(&verb.action);
+            if verb
+                .described
+                .as_ref()
+                .is_some_and(|described| *described != told)
+            {
+                return Err(format!("the verbs of {} are described apart", verb.action));
+            }
+            if !plain(&told.0) || !plain(&told.1) {
+                return Err(format!(
+                    "{} needs a description and a message without & or <",
+                    verb.action
+                ));
+            }
         }
         Ok(())
+    }
+
+    pub fn policy(&self) -> Result<String, String> {
+        self.check()?;
+        let path = paths::helper(&self.program());
+        let path = path.to_string_lossy();
+        let mut xml = String::new();
+        xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+        xml.push_str("<!DOCTYPE policyconfig PUBLIC \"-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN\" \"http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd\">\n");
+        xml.push_str("<policyconfig>\n");
+        xml.push_str(&format!("  <vendor>{VENDOR}</vendor>\n"));
+        xml.push_str(&format!("  <vendor_url>{VENDOR_URL}</vendor_url>\n"));
+        for (at, verb) in self.verbs.iter().enumerate() {
+            if self.verbs[..at]
+                .iter()
+                .any(|other| other.action == verb.action)
+            {
+                continue;
+            }
+            let active = if self.keeps(&verb.action) {
+                "auth_admin_keep"
+            } else {
+                "auth_admin"
+            };
+            let (description, message) = self.told(&verb.action);
+            xml.push_str(&format!(
+                "  <action id=\"org.solanumos.{}.{}\">\n",
+                verb.group, verb.action
+            ));
+            xml.push_str(&format!("    <description>{description}</description>\n"));
+            xml.push_str(&format!("    <message>{message}</message>\n"));
+            xml.push_str("    <defaults>\n");
+            xml.push_str("      <allow_any>auth_admin</allow_any>\n");
+            xml.push_str("      <allow_inactive>auth_admin</allow_inactive>\n");
+            xml.push_str(&format!("      <allow_active>{active}</allow_active>\n"));
+            xml.push_str("    </defaults>\n");
+            xml.push_str(&format!(
+                "    <annotate key=\"org.freedesktop.policykit.exec.path\">{path}</annotate>\n"
+            ));
+            xml.push_str(&format!(
+                "    <annotate key=\"org.freedesktop.policykit.exec.argv1\">{}</annotate>\n",
+                verb.action
+            ));
+            xml.push_str("  </action>\n");
+        }
+        xml.push_str("</policyconfig>\n");
+        Ok(xml)
     }
 
     fn find(&self, args: &[String]) -> Option<(&Verb, usize)> {
@@ -342,6 +464,21 @@ impl Helper {
     pub fn serve(self) -> ExitCode {
         let program = self.program();
         let args: Vec<OsString> = env::args_os().skip(1).collect();
+        if args.first().is_some_and(|first| first == "--policy") {
+            return match self.policy() {
+                Ok(xml) => {
+                    let mut out = io::stdout().lock();
+                    match out.write_all(xml.as_bytes()).and_then(|()| out.flush()) {
+                        Ok(()) => ExitCode::SUCCESS,
+                        Err(_) => ExitCode::from(FAILED as u8),
+                    }
+                }
+                Err(problem) => {
+                    eprintln!("{program}: {problem}");
+                    ExitCode::from(FAILED as u8)
+                }
+            };
+        }
         if let Err(problem) = self.check() {
             eprintln!("{program}: {problem}");
             return ExitCode::from(FAILED as u8);
@@ -385,10 +522,7 @@ impl Helper {
             verb.name,
             args.join(" ")
         ));
-        events::send(&Event::new(
-            Kind::Busy,
-            &t("Run %s as an administrator", &[&verb.name]),
-        ));
+        events::send(&Event::new(Kind::Busy, &self.told(&verb.action).0));
         let call = Call {
             verb: verb.name.clone(),
             args,
