@@ -34,6 +34,7 @@ impl Weakly<Frame> for Weak {
 }
 
 struct Inner {
+    plain: bool,
     search: gtk::SearchEntry,
     sidebar: gtk::ListBox,
     title: gtk::Label,
@@ -69,6 +70,14 @@ impl Default for Frame {
 
 impl Frame {
     pub fn new() -> Frame {
+        Frame::build(false)
+    }
+
+    pub fn without_sidebar() -> Frame {
+        Frame::build(true)
+    }
+
+    fn build(plain: bool) -> Frame {
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         root.add_css_class("frame");
         let search = gtk::SearchEntry::new();
@@ -83,11 +92,15 @@ impl Frame {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content.add_css_class("content");
         content.set_hexpand(true);
-        let side = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        side.add_css_class("sidebar");
-        side.append(&search);
-        side.append(&scrolled(&sidebar));
-        root.append(&side);
+        if plain {
+            content.append(&search);
+        } else {
+            let side = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            side.add_css_class("sidebar");
+            side.append(&search);
+            side.append(&scrolled(&sidebar));
+            root.append(&side);
+        }
         let (title, help, empty) = (
             caption("", "title"),
             caption("", "help"),
@@ -116,6 +129,7 @@ impl Frame {
         let frame = Frame {
             root,
             inner: Rc::new(Inner {
+                plain,
                 search,
                 sidebar,
                 title,
@@ -244,7 +258,11 @@ impl Frame {
         let Some(page) = page else {
             return;
         };
-        self.show(page.id());
+        if inner.plain {
+            self.search("");
+        } else {
+            self.show(page.id());
+        }
         inner.goal.set(Some(row));
         if inner.started.get() {
             self.reach();
@@ -290,7 +308,7 @@ impl Frame {
         let current = self.current();
         let pages = inner.pages.borrow().clone();
         for page in &pages {
-            if page.due(&words, page.0.id == current) {
+            if page.due(&words, inner.plain || page.0.id == current) {
                 page.build();
             }
         }
@@ -319,9 +337,10 @@ impl Frame {
                 inner.sidebar.select_row(Some(&page.0.entry));
             }
         }
+        inner.title.set_visible(searching || !inner.plain);
         inner
             .help
-            .set_visible(page.is_some() && !inner.help.text().is_empty());
+            .set_visible(page.is_some() && !inner.plain && !inner.help.text().is_empty());
         self.refresh();
         self.retell();
     }
@@ -337,8 +356,12 @@ impl Frame {
                 .rows()
                 .iter()
                 .any(|row| row.get_visible() && row.is_child_visible());
-            let shown = if searching { any } else { page.0.id == current };
-            page.0.title.set_visible(searching);
+            let shown = if searching {
+                any
+            } else {
+                inner.plain || page.0.id == current
+            };
+            page.0.title.set_visible(searching || inner.plain);
             page.0.extras.set_visible(!searching);
             page.0.section.set_visible(shown);
             lost |= !shown

@@ -157,7 +157,7 @@ impl Frame {
                 1 => extras
                     .as_ref()
                     .is_some_and(|extras| extras.child_focus(direction)),
-                _ => self.to_sidebar(),
+                _ => !inner.plain && self.to_sidebar(),
             };
             if moved {
                 return;
