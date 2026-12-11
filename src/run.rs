@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 const GRACE: Duration = Duration::from_secs(3);
 const DRAIN: Duration = Duration::from_secs(1);
+const LATE: Duration = Duration::from_secs(1);
 const TICK: Duration = Duration::from_millis(50);
 const MOST: usize = 1 << 20;
 const CHUNK: usize = 1 << 16;
@@ -70,10 +71,18 @@ fn exited(pid: libc::pid_t) -> bool {
     found != 0
 }
 
-fn group(pid: libc::pid_t, signal: libc::c_int) {
-    unsafe {
-        libc::kill(-pid, signal);
-    }
+fn group(pid: libc::pid_t, signal: libc::c_int) -> bool {
+    let sent = unsafe { libc::kill(-pid, signal) } == 0;
+    sent || io::Error::last_os_error().raw_os_error() != Some(libc::EPERM)
+}
+
+fn reap(mut child: Child) -> io::Result<()> {
+    thread::Builder::new()
+        .name(String::from("reaper"))
+        .spawn(move || {
+            let _ = child.wait();
+        })?;
+    Ok(())
 }
 
 fn take<R: Read>(pipe: &mut Option<R>, data: &mut Vec<u8>, most: usize) -> bool {
@@ -168,16 +177,21 @@ impl Limit {
             command.env(key, value);
         }
         let mut child = command.spawn()?;
-        let watched = self.watch(&mut child);
-        if watched.is_err() {
-            let pid = child.id() as libc::pid_t;
-            group(pid, libc::SIGKILL);
-            let _ = child.wait();
+        match self.watch(&mut child) {
+            Ok((output, false)) => Ok(output),
+            Ok((output, true)) => {
+                let _ = reap(child);
+                Ok(output)
+            }
+            Err(error) => {
+                group(child.id() as libc::pid_t, libc::SIGKILL);
+                let _ = reap(child);
+                Err(error)
+            }
         }
-        watched
     }
 
-    fn watch(&self, child: &mut Child) -> io::Result<Output> {
+    fn watch(&self, child: &mut Child) -> io::Result<(Output, bool)> {
         let pid = child.id() as libc::pid_t;
         let mut stdout = child.stdout.take();
         let mut stderr = child.stderr.take();
@@ -196,8 +210,9 @@ impl Limit {
         let mut output = Output::default();
         let deadline = Instant::now().checked_add(self.time);
         let mut ended: Option<Instant> = None;
-        let mut killed = false;
+        let mut killed: Option<Instant> = None;
         let mut gone: Option<Instant> = None;
+        let mut stuck = false;
         loop {
             if gone.is_none() && exited(pid) {
                 gone = Some(Instant::now());
@@ -221,18 +236,30 @@ impl Limit {
                 (Some(at), None) => Some(at + DRAIN),
                 (None, None) if deadline.is_some_and(|deadline| now >= deadline) => {
                     output.timed_out = true;
-                    group(pid, libc::SIGTERM);
                     ended = Some(now);
+                    if !group(pid, libc::SIGTERM) {
+                        stuck = true;
+                        break;
+                    }
                     Some(now + GRACE)
                 }
                 (None, None) => deadline,
-                (None, Some(at)) if !killed && now >= at + GRACE => {
-                    group(pid, libc::SIGKILL);
-                    killed = true;
-                    Some(now + TICK)
-                }
-                (None, Some(at)) if !killed => Some(at + GRACE),
-                (None, Some(_)) => Some(now + TICK),
+                (None, Some(at)) => match killed {
+                    None if now >= at + GRACE => {
+                        if !group(pid, libc::SIGKILL) {
+                            stuck = true;
+                            break;
+                        }
+                        killed = Some(now);
+                        Some(now + LATE)
+                    }
+                    None => Some(at + GRACE),
+                    Some(kill) if now >= kill + LATE => {
+                        stuck = true;
+                        break;
+                    }
+                    Some(kill) => Some(kill + LATE),
+                },
             };
             let mut watched: Vec<(RawFd, libc::c_short)> = Vec::new();
             for pipe in [
@@ -278,6 +305,9 @@ impl Limit {
                 }
             }
         }
+        if stuck {
+            return Ok((output, true));
+        }
         if ended.is_some() {
             group(pid, libc::SIGKILL);
         }
@@ -289,7 +319,7 @@ impl Limit {
             Err(error) if error.raw_os_error() == Some(libc::ECHILD) => {}
             Err(error) => return Err(error),
         }
-        Ok(output)
+        Ok((output, false))
     }
 }
 
@@ -311,11 +341,6 @@ pub fn detach<S: AsRef<OsStr>>(program: &str, args: &[S]) -> io::Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut child = command.spawn()?;
-    thread::Builder::new()
-        .name(String::from("reaper"))
-        .spawn(move || {
-            let _ = child.wait();
-        })?;
-    Ok(())
+    let child = command.spawn()?;
+    reap(child)
 }
