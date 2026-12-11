@@ -276,11 +276,65 @@ fn local_time() -> String {
     )
 }
 
+fn top(folder: &Path, device: u64) -> io::Result<PathBuf> {
+    let mut top = folder.to_path_buf();
+    while let Some(parent) = top.parent() {
+        if fs::metadata(parent)?.dev() != device {
+            break;
+        }
+        top = parent.to_path_buf();
+    }
+    Ok(top)
+}
+
+fn shared(top: &Path) -> Option<PathBuf> {
+    let uid = unsafe { libc::getuid() };
+    let ours =
+        |bin: &Path| fs::symlink_metadata(bin).is_ok_and(|info| info.is_dir() && info.uid() == uid);
+    let admin = top.join(".Trash");
+    let sticky = fs::symlink_metadata(&admin)
+        .is_ok_and(|info| info.is_dir() && info.mode() & libc::S_ISVTX != 0);
+    if sticky {
+        let bin = admin.join(uid.to_string());
+        let _ = DirBuilder::new().mode(0o700).create(&bin);
+        if ours(&bin) {
+            return Some(bin);
+        }
+    }
+    let bin = top.join(format!(".Trash-{uid}"));
+    let _ = DirBuilder::new().mode(0o700).create(&bin);
+    ours(&bin).then_some(bin)
+}
+
 pub fn trash(path: &Path) -> io::Result<PathBuf> {
     let absolute = std::path::absolute(path)?;
-    let (_, name) = split(&absolute)?;
-    fs::symlink_metadata(&absolute)?;
-    let bin = data_home().join("Trash");
+    let (folder, name) = split(&absolute)?;
+    let device = fs::symlink_metadata(&absolute)?.dev();
+    let home = data_home().join("Trash");
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&home)?;
+    if fs::metadata(&home)?.dev() == device {
+        return into(&home, &absolute, name, &absolute);
+    }
+    let folder = fs::canonicalize(&folder)?;
+    let top = top(&folder, device)?;
+    let Some(bin) = shared(&top) else {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!(
+                "{} is on a disk with no trash we can use",
+                absolute.display()
+            ),
+        ));
+    };
+    let real = folder.join(name);
+    let noted = real.strip_prefix(&top).unwrap_or(&real);
+    into(&bin, &absolute, name, noted)
+}
+
+fn into(bin: &Path, absolute: &Path, name: &OsStr, noted: &Path) -> io::Result<PathBuf> {
     let (files, info) = (bin.join("files"), bin.join("info"));
     let mut folders = DirBuilder::new();
     folders.recursive(true).mode(0o700);
@@ -315,13 +369,13 @@ pub fn trash(path: &Path) -> io::Result<PathBuf> {
         }
         let text = format!(
             "[Trash Info]\nPath={}\nDeletionDate={}\n",
-            escaped(&absolute),
+            escaped(noted),
             local_time()
         );
         let moved = file
             .write_all(text.as_bytes())
             .and_then(|()| file.sync_all())
-            .and_then(|()| fs::rename(&absolute, &place));
+            .and_then(|()| fs::rename(absolute, &place));
         if let Err(error) = moved {
             let _ = fs::remove_file(&note);
             return Err(error);
