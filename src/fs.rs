@@ -14,6 +14,8 @@ const STALE: Duration = Duration::from_secs(3600);
 const RANDOM: usize = 13;
 const MARK: &str = ".solanum-";
 const TAIL: &str = ".tmp";
+const NAME: usize = 255;
+const NOTE: &str = ".trashinfo";
 
 fn failed(text: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, text)
@@ -167,9 +169,25 @@ fn base36(mut value: u64) -> String {
     String::from_utf8_lossy(&digits).into_owned()
 }
 
+fn cut(name: &OsStr, most: usize) -> &OsStr {
+    let bytes = name.as_bytes();
+    if bytes.len() <= most {
+        return name;
+    }
+    let mut end = most;
+    while end > 0 && bytes[end] & 0xC0 == 0x80 {
+        end -= 1;
+    }
+    OsStr::from_bytes(&bytes[..end])
+}
+
+fn stem(name: &OsStr) -> &OsStr {
+    cut(name, NAME - 1 - MARK.len() - RANDOM - TAIL.len())
+}
+
 fn temporary(folder: &Path, name: &OsStr) -> PathBuf {
     let mut file = OsString::from(".");
-    file.push(name);
+    file.push(stem(name));
     file.push(MARK);
     file.push(base36(random()));
     file.push(TAIL);
@@ -178,7 +196,7 @@ fn temporary(folder: &Path, name: &OsStr) -> PathBuf {
 
 fn sweep(folder: &Path, name: &OsStr) {
     let mut prefix = b".".to_vec();
-    prefix.extend_from_slice(name.as_bytes());
+    prefix.extend_from_slice(stem(name).as_bytes());
     prefix.extend_from_slice(MARK.as_bytes());
     let Ok(entries) = fs::read_dir(folder) else {
         return;
@@ -269,12 +287,15 @@ pub fn trash(path: &Path) -> io::Result<PathBuf> {
     folders.create(&files)?;
     folders.create(&info)?;
     for copy in 1..=COPIES {
-        let mut kept = name.to_os_string();
-        if copy > 1 {
-            kept.push(format!(" ({copy})"));
-        }
+        let suffix = if copy > 1 {
+            format!(" ({copy})")
+        } else {
+            String::new()
+        };
+        let mut kept = cut(name, NAME - NOTE.len() - suffix.len()).to_os_string();
+        kept.push(&suffix);
         let mut note = kept.clone();
-        note.push(".trashinfo");
+        note.push(NOTE);
         let note = info.join(note);
         let mut file = match OpenOptions::new()
             .write(true)
