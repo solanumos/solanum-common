@@ -217,6 +217,10 @@ impl Row {
     }
 
     pub fn markable(self, marked: impl Fn(bool) + 'static) -> Row {
+        self.state().marked.replace(Some(Rc::new(marked)));
+        if self.state().check.get().is_some() {
+            return self;
+        }
         let check = gtk::CheckButton::builder().focusable(false).build();
         self.labels(&check);
         let weak = self.downgrade();
@@ -226,7 +230,6 @@ impl Row {
             line.prepend(&check);
         }
         let _ = self.state().check.set(check);
-        self.state().marked.replace(Some(Rc::new(marked)));
         self
     }
 
