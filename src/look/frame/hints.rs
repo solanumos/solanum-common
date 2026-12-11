@@ -38,6 +38,7 @@ impl Frame {
     pub(super) fn retell(&self) {
         let inner = &self.inner;
         let focus = self.focused();
+        let searching = !inner.query.borrow().is_empty();
         let listing = focus
             .as_ref()
             .is_some_and(|focus| focus.is_ancestor(&inner.sidebar));
@@ -59,7 +60,8 @@ impl Frame {
             (None, None) => Vec::new(),
         };
         let tab = if listing { "rows" } else { "next" };
-        pairs.extend(said(&[("Tab", tab), ("", "type to search")]));
+        let esc = if searching { "clear" } else { "close" };
+        pairs.extend(said(&[("Tab", tab), ("", "type to search"), ("Esc", esc)]));
         self.tell(&pairs);
     }
 

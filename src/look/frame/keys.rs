@@ -21,6 +21,10 @@ impl Frame {
         inner.search.connect_activate(move |_| {
             frame.with(|frame| frame.enter_rows());
         });
+        let frame = self.weak();
+        inner
+            .search
+            .connect_stop_search(move |_| frame.with(|frame| frame.leave()));
         let down = gtk::EventControllerKey::new();
         down.set_propagation_phase(gtk::PropagationPhase::Capture);
         let frame = self.weak();
@@ -35,6 +39,16 @@ impl Frame {
             glib::Propagation::from(frame.with(|frame| frame.shortcut(key, modifiers)))
         });
         self.root.add_controller(keys);
+        let escape = gtk::EventControllerKey::new();
+        let frame = self.weak();
+        escape.connect_key_pressed(move |_, key, _, _| {
+            let leaving = key == gdk::Key::Escape;
+            if leaving {
+                frame.with(|frame| frame.leave());
+            }
+            glib::Propagation::from(leaving)
+        });
+        self.root.add_controller(escape);
         let frame = self.weak();
         self.root
             .connect_map(move |_| frame.with(|frame| frame.watch()));
@@ -155,6 +169,24 @@ impl Frame {
         let sidebar = &self.inner.sidebar;
         let entry = sidebar.selected_row().or_else(|| sidebar.row_at_index(0));
         entry.is_some_and(|entry| entry.grab_focus())
+    }
+
+    fn leave(&self) {
+        let inner = &self.inner;
+        let focus = self.focused();
+        if typing(focus.as_ref()) && !focus.is_some_and(|focus| focus.is_ancestor(&inner.search)) {
+            self.enter_rows();
+            return;
+        }
+        if !inner.search.text().is_empty() {
+            inner.search.set_text("");
+            self.layout();
+            self.enter_rows();
+            return;
+        }
+        if let Some(window) = self.root.root().and_downcast::<gtk::Window>() {
+            window.close();
+        }
     }
 
     fn watch(&self) {
