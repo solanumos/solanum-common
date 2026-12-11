@@ -16,9 +16,12 @@ pub use row::Row;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 
+use crate::words::t;
+
 static NAME: OnceLock<String> = OnceLock::new();
 
 type Heard = std::rc::Rc<dyn Fn(&str)>;
+type Hint = (String, String);
 
 pub fn start(app: &gtk::Application, name: &str) {
     glib::unsetenv("GTK_THEME");
@@ -41,6 +44,13 @@ fn caption(text: &str, class: &str) -> gtk::Label {
     label.set_xalign(0.0);
     label.set_wrap(true);
     label
+}
+
+fn said(table: &[(&str, &str)]) -> Vec<Hint> {
+    table
+        .iter()
+        .map(|(keys, word)| (keys.to_string(), t(word, &[])))
+        .collect()
 }
 
 fn down(key: gdk::Key) -> Option<i32> {

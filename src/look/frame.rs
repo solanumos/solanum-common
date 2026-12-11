@@ -1,3 +1,4 @@
+mod hints;
 mod keys;
 mod page;
 
@@ -10,7 +11,7 @@ use gtk4 as gtk;
 
 pub use page::Page;
 
-use super::{Heard, Weakly, caption};
+use super::{Heard, Hint, Weakly, caption};
 use crate::words::t;
 
 #[derive(Clone)]
@@ -38,11 +39,13 @@ struct Inner {
     help: gtk::Label,
     sections: gtk::Box,
     empty: gtk::Label,
+    hints: gtk::FlowBox,
     pages: RefCell<Vec<Page>>,
     query: Rc<RefCell<Vec<String>>>,
     group: RefCell<String>,
     current: RefCell<String>,
     picked: RefCell<Option<Heard>>,
+    told: RefCell<Vec<(glib::WeakRef<gtk::Widget>, Vec<Hint>)>>,
     watched: Cell<bool>,
 }
 
@@ -89,10 +92,19 @@ impl Frame {
         let sections = gtk::Box::new(gtk::Orientation::Vertical, 24);
         sections.add_css_class("sections");
         sections.append(&empty);
+        let hints = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .can_focus(false)
+            .max_children_per_line(32)
+            .column_spacing(16)
+            .row_spacing(4)
+            .build();
+        hints.add_css_class("hints");
         for part in [
             title.upcast_ref(),
             help.upcast_ref(),
-            scrolled(&sections).upcast_ref::<gtk::Widget>(),
+            scrolled(&sections).upcast_ref(),
+            hints.upcast_ref::<gtk::Widget>(),
         ] {
             content.append(part);
         }
@@ -106,11 +118,13 @@ impl Frame {
                 help,
                 sections,
                 empty,
+                hints,
                 pages: RefCell::default(),
                 query: Rc::default(),
                 group: RefCell::default(),
                 current: RefCell::default(),
                 picked: RefCell::default(),
+                told: RefCell::default(),
                 watched: Cell::new(false),
             }),
         };
@@ -273,6 +287,7 @@ impl Frame {
             .help
             .set_visible(page.is_some() && !inner.help.text().is_empty());
         self.refresh();
+        self.retell();
     }
 
     fn refresh(&self) {

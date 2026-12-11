@@ -8,13 +8,15 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 
-use super::caption;
 use super::marks::{Mark, told};
+use super::{Hint, caption};
 use crate::log;
 use crate::status::Status;
 
 trait Control {
     fn set(&self, value: &str) -> Option<String>;
+
+    fn hints(&self, editing: bool) -> Vec<Hint>;
 
     fn activate(&self, _row: &Row) {}
 
@@ -186,6 +188,10 @@ impl Row {
     pub(super) fn pressed(&self, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
         let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
         self.focus_child().is_none() && self.state().control.key(self, key, shift)
+    }
+
+    pub(super) fn hints(&self, editing: bool) -> Vec<Hint> {
+        self.state().control.hints(editing)
     }
 
     pub(super) fn matches(&self, words: &[String], page: &str) -> bool {

@@ -91,10 +91,15 @@ impl Frame {
         if inner.watched.replace(true) {
             return;
         }
+        if let Some(window) = self.root.root().and_downcast::<gtk::Window>() {
+            let frame = self.weak();
+            window.connect_focus_widget_notify(move |_| frame.with(|frame| frame.retell()));
+        }
         let frame = self.weak();
         glib::idle_add_local_once(move || {
             frame.with(|frame| {
                 frame.enter_rows();
+                frame.retell();
             });
         });
     }

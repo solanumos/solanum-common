@@ -2,7 +2,7 @@ use gtk::prelude::*;
 use gtk4 as gtk;
 
 use super::{Control, Row};
-use crate::look::caption;
+use crate::look::{Hint, caption};
 
 struct Note(gtk::Label);
 
@@ -10,6 +10,10 @@ impl Control for Note {
     fn set(&self, value: &str) -> Option<String> {
         self.0.set_text(value);
         Some(value.to_string())
+    }
+
+    fn hints(&self, _: bool) -> Vec<Hint> {
+        Vec::new()
     }
 }
 
