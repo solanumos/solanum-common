@@ -2,10 +2,12 @@ use std::sync::mpsc;
 use std::thread;
 
 mod bindings;
+mod zones;
 
 pub use bindings::{Binding, bindings};
 pub use swayipc as ipc;
 pub use swayipc::{Error, Event, EventType, Fallible, Input, Node, NodeType, Output, Workspace};
+pub use zones::{GAP, Rect, ZONES, Zone, zone};
 
 pub struct Sway {
     connection: ipc::Connection,
