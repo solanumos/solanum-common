@@ -15,6 +15,7 @@ use zbus::{Connection, MatchRule, Message, MessageStream, Proxy};
 
 pub mod bluez;
 pub mod logind;
+pub mod mpris;
 pub mod network;
 pub mod profiles;
 pub mod upower;
@@ -140,6 +141,18 @@ where
     T: for<'a> TryFrom<&'a OwnedValue>,
 {
     props.get(key).and_then(|value| T::try_from(value).ok())
+}
+
+pub(crate) fn list<T>(props: &Props, key: &str) -> Vec<T>
+where
+    T: for<'a> TryFrom<Value<'a>>,
+    for<'a> <T as TryFrom<Value<'a>>>::Error: Into<zbus::zvariant::Error>,
+{
+    props
+        .get(key)
+        .and_then(|value| value.try_clone().ok())
+        .and_then(|value| Vec::<T>::try_from(value).ok())
+        .unwrap_or_default()
 }
 
 fn signal(message: Message) -> Option<Signal> {
