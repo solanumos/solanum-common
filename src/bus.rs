@@ -20,6 +20,7 @@ pub mod mpris;
 pub mod network;
 pub mod polkit;
 pub mod profiles;
+pub mod systemd;
 pub mod upower;
 
 pub const LIMIT: Duration = Duration::from_secs(5);
