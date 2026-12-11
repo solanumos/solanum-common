@@ -442,6 +442,32 @@ pub fn stopped() -> bool {
     locked(&listener().heard).stopped
 }
 
+pub fn relay(mut events: Events) -> Result<(), Ending> {
+    let mut passed = false;
+    loop {
+        if !passed && stopped() {
+            passed = true;
+            events.stop();
+        }
+        match events.wait(TICK) {
+            Some(event) if event.kind.asks() => match ask(&event) {
+                Answer::Given(text) => {
+                    let _ = events.answer(&text);
+                }
+                Answer::Stopped => {
+                    passed = true;
+                    events.stop();
+                }
+            },
+            Some(event) => send(&event),
+            None if events.ended() => break,
+            None => {}
+        }
+    }
+    let ending = events.end();
+    if ending.ok() { Ok(()) } else { Err(ending) }
+}
+
 fn write(stdin: &Mutex<Option<File>>, line: &str) -> io::Result<()> {
     let mut stdin = locked(stdin);
     let Some(input) = stdin.as_mut() else {
