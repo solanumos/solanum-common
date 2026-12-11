@@ -477,7 +477,10 @@ list.rows > row:disabled {
 list.rows > row:disabled box.control {
   --ink: {{ dim }};
   --soft: {{ dim }};
-  color: {{ dim }};
+}
+
+list.rows > row:disabled box.control label {
+  color: {{ fg-2 }};
 }
 
 box.lines label.heading {
