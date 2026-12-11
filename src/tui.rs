@@ -21,6 +21,7 @@ use crate::words::t;
 
 const LABEL: usize = 34;
 const JUMP: usize = 10;
+const LINES: usize = 3;
 const DAY: i32 = 24 * 60;
 const LEAVE: &[u8] = b"\x1b[?1049l\x1b[?25h";
 
@@ -39,6 +40,7 @@ enum Kind {
     Text,
     Button,
     Note,
+    Arrange(Vec<(String, String)>),
 }
 
 #[derive(Clone)]
@@ -60,6 +62,8 @@ pub struct Page {
     top: usize,
     filter: String,
     draft: Option<String>,
+    line: usize,
+    at: usize,
 }
 
 pub struct Screen {
@@ -182,6 +186,24 @@ fn quarter(text: &str, fallback: &str, direction: i32) -> String {
     clock(next.rem_euclid(DAY))
 }
 
+fn parts(value: &str) -> Vec<Vec<String>> {
+    let mut found: Vec<Vec<String>> = value
+        .split('|')
+        .take(LINES)
+        .map(|part| part.split_whitespace().map(String::from).collect())
+        .collect();
+    found.resize(LINES, Vec::new());
+    found
+}
+
+fn joined(parts: &[Vec<String>]) -> String {
+    parts
+        .iter()
+        .map(|part| part.join(" "))
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
 fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
     pairs
         .iter()
@@ -292,6 +314,10 @@ impl Row {
         Row::build(label, Kind::Note, detail.to_string())
     }
 
+    pub fn arrange(label: &str, value: &str, names: &[(&str, &str)]) -> Row {
+        Row::build(label, Kind::Arrange(owned(names)), joined(&parts(value)))
+    }
+
     pub fn help(mut self, text: &str) -> Row {
         self.help = text.to_string();
         self.words = format!("{} {}", self.words, text.to_lowercase());
@@ -373,7 +399,7 @@ impl Row {
                 )
             }
             Kind::Button => format!("[ {} ]", self.value),
-            Kind::Heading => String::new(),
+            Kind::Heading | Kind::Arrange(_) => String::new(),
             Kind::Time | Kind::Text | Kind::Note => self.value.clone(),
         }
     }
@@ -395,6 +421,8 @@ impl Page {
             top: 0,
             filter: String::new(),
             draft: None,
+            line: 0,
+            at: 0,
         }
     }
 
@@ -435,6 +463,8 @@ impl Page {
         while at >= 0 && (at as usize) < shown.len() {
             if self.rows[shown[at as usize]].selectable() {
                 self.cursor = at as usize;
+                self.line = if delta < 0 { LINES - 1 } else { 0 };
+                self.at = 0;
                 return true;
             }
             at += delta;
@@ -450,9 +480,20 @@ impl Page {
         }
     }
 
+    fn arranged(&self) -> Option<(usize, Vec<Vec<String>>)> {
+        let at = self.current()?;
+        matches!(self.rows[at].kind, Kind::Arrange(_)).then(|| (at, parts(&self.rows[at].value)))
+    }
+
     fn press(&mut self, key: KeyEvent) -> Done {
         if self.draft.is_some() {
             return self.edit(key);
+        }
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        if let Some((at, lines)) = self.arranged() {
+            if let Some(done) = self.arrange(at, lines, key.code, shift) {
+                return done;
+            }
         }
         match key.code {
             KeyCode::Up | KeyCode::BackTab => self.walk(-1, 1),
@@ -597,6 +638,75 @@ impl Page {
         Done::Stay
     }
 
+    fn arrange(
+        &mut self,
+        at: usize,
+        mut lines: Vec<Vec<String>>,
+        code: KeyCode,
+        shift: bool,
+    ) -> Option<Done> {
+        self.line = self.line.min(LINES - 1);
+        self.at = self.at.min(lines[self.line].len());
+        let adding = self.at == lines[self.line].len();
+        let save = |page: &mut Page, lines: &[Vec<String>]| {
+            let row = &mut page.rows[at];
+            row.value = joined(lines);
+            row.told(row.value.clone())
+        };
+        match code {
+            KeyCode::Delete if !adding => {
+                lines[self.line].remove(self.at);
+                Some(save(self, &lines))
+            }
+            KeyCode::Left | KeyCode::Right if shift && !adding => {
+                let to = if code == KeyCode::Left {
+                    self.at.checked_sub(1)?
+                } else {
+                    self.at + 1
+                };
+                if to >= lines[self.line].len() {
+                    return Some(Done::Stay);
+                }
+                lines[self.line].swap(self.at, to);
+                self.at = to;
+                Some(save(self, &lines))
+            }
+            KeyCode::Up | KeyCode::Down if shift && !adding => {
+                let to = if code == KeyCode::Up {
+                    self.line.checked_sub(1)?
+                } else {
+                    self.line + 1
+                };
+                if to >= LINES {
+                    return Some(Done::Stay);
+                }
+                let name = lines[self.line].remove(self.at);
+                let place = self.at.min(lines[to].len());
+                lines[to].insert(place, name);
+                self.line = to;
+                self.at = place;
+                Some(save(self, &lines))
+            }
+            KeyCode::Left | KeyCode::Right => {
+                let count = lines[self.line].len() as isize + 1;
+                let direction = if code == KeyCode::Left { -1 } else { 1 };
+                self.at = (self.at as isize + direction).rem_euclid(count) as usize;
+                Some(Done::Stay)
+            }
+            KeyCode::Up if self.line > 0 => {
+                self.line -= 1;
+                self.at = self.at.min(lines[self.line].len());
+                Some(Done::Stay)
+            }
+            KeyCode::Down if self.line + 1 < LINES => {
+                self.line += 1;
+                self.at = self.at.min(lines[self.line].len());
+                Some(Done::Stay)
+            }
+            _ => None,
+        }
+    }
+
     fn lines(&self, at: usize, focused: bool, width: usize) -> Vec<Line<'static>> {
         let row = &self.rows[at];
         if let Kind::Heading = row.kind {
@@ -623,7 +733,29 @@ impl Page {
             (false, true) => Line::from(vec![Span::raw("  "), inverted(text)]),
             _ => Line::from(format!("  {text}")),
         };
-        vec![first]
+        let mut lines = vec![first];
+        if let Kind::Arrange(names) = &row.kind {
+            let sides = [t("Left", &[]), t("Middle", &[]), t("Right", &[])];
+            for (line, (side, items)) in sides.iter().zip(parts(&row.value)).enumerate() {
+                let mut spans = vec![dim(format!("      {side:<8} "))];
+                for (spot, name) in items.iter().enumerate() {
+                    let label = format!(" {} ", named(names, name));
+                    if focused && line == self.line && spot == self.at {
+                        spans.push(inverted(label));
+                    } else {
+                        spans.push(Span::raw(label));
+                    }
+                }
+                let add = String::from(" + ");
+                if focused && line == self.line && self.at >= items.len() {
+                    spans.push(inverted(add));
+                } else {
+                    spans.push(dim(add));
+                }
+                lines.push(Line::from(spans));
+            }
+        }
+        lines
     }
 
     fn keys(&self) -> Vec<String> {
@@ -645,6 +777,16 @@ impl Page {
                 Kind::Slider { .. } => vec![pair("Left Right", "change")],
                 Kind::Time | Kind::Text => vec![pair("Enter", "edits")],
                 Kind::Button => vec![format!("Enter {}", row.value.to_lowercase())],
+                Kind::Arrange(_)
+                    if self.at >= parts(&row.value)[self.line.min(LINES - 1)].len() =>
+                {
+                    vec![pair("Left Right", "move")]
+                }
+                Kind::Arrange(_) => vec![
+                    pair("Left Right", "move"),
+                    pair("Shift Arrows", "move it"),
+                    pair("Delete", "takes it off"),
+                ],
                 Kind::Heading | Kind::Note => Vec::new(),
             },
             None => Vec::new(),
@@ -664,7 +806,13 @@ impl Page {
         let room = height.saturating_sub(4).max(1);
         let shown = self.shown();
         let current = self.current();
-        let spans: Vec<usize> = vec![1; shown.len()];
+        let spans: Vec<usize> = shown
+            .iter()
+            .map(|at| match self.rows[*at].kind {
+                Kind::Arrange(_) => 1 + LINES,
+                _ => 1,
+            })
+            .collect();
         if spans.is_empty() {
             self.top = 0;
         } else {
