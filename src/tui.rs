@@ -17,14 +17,16 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::awk;
-use crate::events;
+use crate::events::{self, Ending, Event, Events, Kind as Said};
 use crate::status::Status;
 use crate::words::t;
 
 const LABEL: usize = 34;
 const JUMP: usize = 10;
+const TICK: Duration = Duration::from_millis(100);
 const LINES: usize = 3;
 const DAY: i32 = 24 * 60;
+const KEPT: usize = 5000;
 const LEAVE: &[u8] = b"\x1b[?1049l\x1b[?25h";
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -973,6 +975,110 @@ pub fn run(page: Page) -> io::Result<()> {
     screen.open(page)
 }
 
+struct Following {
+    steps: Vec<(Option<Status>, String)>,
+    log: Vec<String>,
+}
+
+impl Following {
+    fn finish(&mut self, status: Status) {
+        if let Some(step) = self
+            .steps
+            .iter_mut()
+            .rev()
+            .find(|(mark, _)| *mark == Some(Status::Running))
+        {
+            step.0 = Some(status);
+        }
+    }
+
+    fn heard(&mut self, event: &Event) {
+        let text = event.text.clone();
+        match event.kind {
+            Said::Busy => {
+                self.finish(Status::Pass);
+                self.steps.push((Some(Status::Running), text));
+            }
+            Said::Done => self.finish(Status::Pass),
+            Said::Ok => {
+                self.finish(Status::Pass);
+                self.steps.push((Some(Status::Pass), text));
+            }
+            Said::Warn => {
+                self.finish(Status::Warn);
+                self.steps.push((Some(Status::Warn), text));
+            }
+            Said::Fail => {
+                self.finish(Status::Fail);
+                self.steps.push((Some(Status::Fail), text));
+            }
+            Said::Skip => {
+                self.finish(Status::NotRun);
+                self.steps.push((Some(Status::NotRun), text));
+            }
+            Said::Rule => self.steps.push((None, text)),
+            Said::Result => {
+                let status = event.items.last().and_then(|word| Status::from_caps(word));
+                self.steps.push((status, text));
+            }
+            Said::Text | Said::Note | Said::Log => {
+                self.log.extend(text.lines().map(String::from));
+                let extra = self.log.len().saturating_sub(KEPT);
+                self.log.drain(..extra);
+            }
+            Said::Progress | Said::Choose | Said::Input | Said::Password => {}
+        }
+    }
+
+    fn lines(
+        &self,
+        title: &str,
+        width: usize,
+        height: usize,
+        keys: &[String],
+    ) -> Vec<Line<'static>> {
+        let mut lines = vec![Line::from(bold(cut(title, width))), Line::default()];
+        let mut steps: Vec<Line<'static>> = self
+            .steps
+            .iter()
+            .map(|(status, text)| match status {
+                Some(Status::Fail) => Line::from(vec![
+                    Span::raw("  "),
+                    inverted(cut(
+                        &format!("{} {text}", Status::Fail.tag()),
+                        width.saturating_sub(2),
+                    )),
+                ]),
+                Some(status) => Line::from(format!(
+                    "  {}",
+                    cut(&format!("{} {text}", status.tag()), width.saturating_sub(2))
+                )),
+                None => Line::from(bold(cut(text, width))),
+            })
+            .collect();
+        let room = height.saturating_sub(lines.len() + 3);
+        let log_room = room.saturating_sub(steps.len()).min(6);
+        let step_room = room.saturating_sub(log_room);
+        let skip = steps.len().saturating_sub(step_room);
+        lines.extend(steps.drain(skip..));
+        if log_room > 1 && !self.log.is_empty() {
+            lines.push(Line::default());
+            let start = self.log.len().saturating_sub(log_room - 1);
+            for line in &self.log[start..] {
+                lines.push(Line::from(dim(format!(
+                    "  {}",
+                    cut(line, width.saturating_sub(2))
+                ))));
+            }
+        }
+        let filled = height.saturating_sub(1);
+        lines.truncate(filled);
+        lines.extend((lines.len()..filled).map(|_| Line::default()));
+        lines.push(hints(keys));
+        lines
+    }
+}
+
 impl Screen {
     pub fn start() -> io::Result<Screen> {
         guarded();
@@ -1307,6 +1413,73 @@ impl Screen {
         let status = quiet(|| command.status());
         self.resume()?;
         status
+    }
+
+    pub fn follow(&mut self, title: &str, mut events: Events) -> io::Result<Ending> {
+        let mut seen = Following {
+            steps: Vec::new(),
+            log: Vec::new(),
+        };
+        let mut stopping = false;
+        loop {
+            let event = events.wait(TICK);
+            if let Some(event) = event {
+                seen.heard(&event);
+                continue;
+            }
+            if events.ended() {
+                break;
+            }
+            let keys = vec![
+                format!("Esc {}", t("stops", &[])),
+                format!("L {}", t("shows the log", &[])),
+            ];
+            self.paint(|area| seen.lines(title, area.width as usize, area.height as usize, &keys))?;
+            if let Some(key) = self.key(Some(Duration::ZERO))? {
+                match key.code {
+                    KeyCode::Esc if !stopping => {
+                        let stop = t("Stop", &[]);
+                        if self.confirm(&t("Stop it?", &[]), &[], &stop)? {
+                            stopping = true;
+                            events.stop();
+                        }
+                    }
+                    KeyCode::Char('l' | 'L') => self.view(title, &seen.log)?,
+                    _ => {}
+                }
+            }
+        }
+        let ending = events.end();
+        let failed = seen
+            .steps
+            .iter()
+            .any(|(status, _)| *status == Some(Status::Fail));
+        if ending.ok() {
+            seen.finish(Status::Pass);
+        } else {
+            seen.finish(Status::Fail);
+            if !failed {
+                seen.steps.push((Some(Status::Fail), ending.to_string()));
+            }
+        }
+        if !ending.errors.is_empty() {
+            seen.log.extend(ending.errors.lines().map(String::from));
+        }
+        loop {
+            let keys = vec![
+                format!("Enter {}", t("closes", &[])),
+                format!("L {}", t("shows the log", &[])),
+            ];
+            self.paint(|area| seen.lines(title, area.width as usize, area.height as usize, &keys))?;
+            let Some(key) = self.key(None)? else {
+                continue;
+            };
+            match key.code {
+                KeyCode::Enter | KeyCode::Esc => return Ok(ending),
+                KeyCode::Char('l' | 'L') => self.view(title, &seen.log)?,
+                _ => {}
+            }
+        }
     }
 }
 
