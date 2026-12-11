@@ -4,3 +4,4 @@ pub mod fs;
 pub mod log;
 pub mod paths;
 pub mod sway;
+pub mod theme;
