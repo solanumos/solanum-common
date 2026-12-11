@@ -1151,6 +1151,7 @@ dependencies = [
  "log",
  "pango",
  "pangocairo",
+ "serde_json",
  "smithay-client-toolkit",
  "swayipc",
  "systemd-journal-logger",
