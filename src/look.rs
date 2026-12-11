@@ -18,6 +18,8 @@ use gtk::prelude::*;
 
 static NAME: OnceLock<String> = OnceLock::new();
 
+type Heard = std::rc::Rc<dyn Fn(&str)>;
+
 pub fn start(app: &gtk::Application, name: &str) {
     glib::unsetenv("GTK_THEME");
     let _ = NAME.set(name.to_string());
@@ -39,4 +41,14 @@ fn caption(text: &str, class: &str) -> gtk::Label {
     label.set_xalign(0.0);
     label.set_wrap(true);
     label
+}
+
+trait Weakly<T> {
+    fn with<R: Default>(&self, act: impl FnOnce(T) -> R) -> R;
+}
+
+impl<T: ObjectType> Weakly<T> for glib::WeakRef<T> {
+    fn with<R: Default>(&self, act: impl FnOnce(T) -> R) -> R {
+        self.upgrade().map_or_else(R::default, act)
+    }
 }

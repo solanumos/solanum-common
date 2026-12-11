@@ -3,6 +3,7 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk4 as gtk;
 
+use crate::look::caption;
 use crate::look::row::Row;
 
 #[derive(Clone)]
@@ -12,12 +13,17 @@ pub(super) struct Sheet {
     pub(super) id: String,
     pub(super) label: String,
     pub(super) help: String,
+    pub(super) group: String,
+    pub(super) entry: gtk::ListBoxRow,
     pub(super) section: gtk::Box,
     pub(super) list: gtk::ListBox,
 }
 
 impl Page {
-    pub(super) fn new([id, label, help]: [&str; 3]) -> Page {
+    pub(super) fn new([id, label, help, group]: [&str; 4]) -> Page {
+        let entry = gtk::ListBoxRow::new();
+        entry.set_child(Some(&caption(label, "page")));
+        entry.update_property(&[gtk::accessible::Property::Label(label)]);
         let list = gtk::ListBox::new();
         list.add_css_class("rows");
         list.set_selection_mode(gtk::SelectionMode::None);
@@ -28,6 +34,8 @@ impl Page {
             id: id.to_string(),
             label: label.to_string(),
             help: help.to_string(),
+            group: group.to_string(),
+            entry,
             section,
             list,
         }))
