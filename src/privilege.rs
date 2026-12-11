@@ -26,6 +26,21 @@ pub const NOT_ALLOWED: i32 = 127;
 const WAITING: Duration = Duration::from_secs(60 * 60);
 const MOST: usize = 100;
 const LONGEST: usize = 4096;
+const SAFE_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
+const KEPT: [&str; 6] = [
+    "LANG",
+    "LANGUAGE",
+    "LC_ALL",
+    "SOLANUM_LANGUAGE",
+    "TERM",
+    "DBUS_SYSTEM_BUS_ADDRESS",
+];
+const RAISED: [libc::__rlimit_resource_t; 4] = [
+    libc::RLIMIT_FSIZE,
+    libc::RLIMIT_CPU,
+    libc::RLIMIT_DATA,
+    libc::RLIMIT_NOFILE,
+];
 
 type Handler = Box<dyn Fn(&Call) -> Result<(), Box<dyn Error>>>;
 
@@ -205,6 +220,38 @@ fn caller() -> Caller {
     Caller { uid, name, home }
 }
 
+fn settle() {
+    unsafe {
+        libc::setsid();
+        libc::umask(0o022);
+        let mut none: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut none);
+        libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+        for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM] {
+            libc::signal(signal, libc::SIG_DFL);
+        }
+        for resource in RAISED {
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            if libc::getrlimit(resource, &mut limit) == 0 {
+                limit.rlim_cur = limit.rlim_max;
+                libc::setrlimit(resource, &limit);
+            }
+        }
+    }
+    let _ = env::set_current_dir("/");
+    let gone: Vec<OsString> = env::vars_os()
+        .map(|(key, _)| key)
+        .filter(|key| {
+            let key = key.to_string_lossy();
+            !KEPT.contains(&key.as_ref()) && !key.starts_with("LC_")
+        })
+        .collect();
+    for key in gone {
+        unsafe { env::remove_var(key) };
+    }
+    unsafe { env::set_var("PATH", SAFE_PATH) };
+}
+
 fn refused(program: &str, why: &str) -> ExitCode {
     events::send(&Event::new(Kind::Fail, why));
     log::warn(format_args!("{program} refused: {why}"));
@@ -300,6 +347,11 @@ impl Helper {
             return ExitCode::from(FAILED as u8);
         }
         let caller = caller();
+        settle();
+        if let Err(error) = events::private() {
+            eprintln!("{program}: {error}");
+            return ExitCode::from(FAILED as u8);
+        }
         log::start(&program);
         if unsafe { libc::geteuid() } != 0 {
             return refused(&program, &t("%s works only as root", &[&program]));

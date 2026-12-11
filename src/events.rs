@@ -25,6 +25,7 @@ const QUEUED: usize = 1024;
 const GRACE: Duration = Duration::from_secs(10);
 const TICK: Duration = Duration::from_millis(100);
 
+static OUT: AtomicI32 = AtomicI32::new(1);
 static IN: AtomicI32 = AtomicI32::new(0);
 static LISTENER: OnceLock<Listener> = OnceLock::new();
 static SPEAKING: Mutex<()> = Mutex::new(());
@@ -324,6 +325,22 @@ fn channel(fd: &AtomicI32) -> ManuallyDrop<File> {
     ManuallyDrop::new(unsafe { File::from_raw_fd(fd.load(Ordering::SeqCst)) })
 }
 
+pub(crate) fn private() -> io::Result<()> {
+    let null = File::open("/dev/null")?;
+    let out = unsafe { libc::fcntl(1, libc::F_DUPFD_CLOEXEC, 3) };
+    let input = unsafe { libc::fcntl(0, libc::F_DUPFD_CLOEXEC, 3) };
+    if out < 0
+        || input < 0
+        || unsafe { libc::dup2(2, 1) } < 0
+        || unsafe { libc::dup2(null.as_raw_fd(), 0) } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    OUT.store(out, Ordering::SeqCst);
+    IN.store(input, Ordering::SeqCst);
+    Ok(())
+}
+
 fn listener() -> &'static Listener {
     let mut fresh = false;
     let listener = LISTENER.get_or_init(|| {
@@ -396,8 +413,12 @@ fn speak(event: &Event) {
     let mut line = event.line();
     line.push('\n');
     let _speaking = locked(&SPEAKING);
-    let mut out = io::stdout().lock();
-    let _ = out.write_all(line.as_bytes()).and_then(|()| out.flush());
+    if OUT.load(Ordering::SeqCst) == 1 {
+        let mut out = io::stdout().lock();
+        let _ = out.write_all(line.as_bytes()).and_then(|()| out.flush());
+    } else {
+        let _ = channel(&OUT).write_all(line.as_bytes());
+    }
 }
 
 pub fn send(event: &Event) {
