@@ -272,6 +272,11 @@ pub fn trash(path: &Path) -> io::Result<PathBuf> {
             Err(error) => return Err(error),
         };
         let place = files.join(&kept);
+        if fs::symlink_metadata(&place).is_ok() {
+            drop(file);
+            let _ = fs::remove_file(&note);
+            continue;
+        }
         let text = format!(
             "[Trash Info]\nPath={}\nDeletionDate={}\n",
             escaped(&absolute),
@@ -280,10 +285,7 @@ pub fn trash(path: &Path) -> io::Result<PathBuf> {
         let moved = file
             .write_all(text.as_bytes())
             .and_then(|()| file.sync_all())
-            .and_then(|()| match fs::symlink_metadata(&place) {
-                Ok(_) => Err(failed(format!("{} is there already", place.display()))),
-                Err(_) => fs::rename(&absolute, &place),
-            });
+            .and_then(|()| fs::rename(&absolute, &place));
         if let Err(error) = moved {
             let _ = fs::remove_file(&note);
             return Err(error);
