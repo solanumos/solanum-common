@@ -1,12 +1,15 @@
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, OpenOptions, Permissions};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use crate::paths;
+
 const LINKS: usize = 40;
+const COPIES: usize = 100;
 const STALE: Duration = Duration::from_secs(3600);
 const RANDOM: usize = 13;
 
@@ -202,4 +205,93 @@ fn sync_folder(folder: &Path) -> io::Result<()> {
         Err(error) if error.raw_os_error() == Some(libc::EINVAL) => Ok(()),
         other => other,
     }
+}
+
+fn data_home() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| paths::home().join(".local/share"))
+}
+
+fn escaped(path: &Path) -> String {
+    let mut text = String::new();
+    for &byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+            text.push(char::from(byte));
+        } else {
+            text.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    text
+}
+
+fn local_time() -> String {
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    let mut at: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&now, &mut at) }.is_null() {
+        return String::from("1970-01-01T00:00:00");
+    }
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+        at.tm_year + 1900,
+        at.tm_mon + 1,
+        at.tm_mday,
+        at.tm_hour,
+        at.tm_min,
+        at.tm_sec
+    )
+}
+
+pub fn trash(path: &Path) -> io::Result<PathBuf> {
+    let absolute = std::path::absolute(path)?;
+    let (_, name) = split(&absolute)?;
+    fs::symlink_metadata(&absolute)?;
+    let bin = data_home().join("Trash");
+    let (files, info) = (bin.join("files"), bin.join("info"));
+    let mut folders = DirBuilder::new();
+    folders.recursive(true).mode(0o700);
+    folders.create(&files)?;
+    folders.create(&info)?;
+    for copy in 1..=COPIES {
+        let mut kept = name.to_os_string();
+        if copy > 1 {
+            kept.push(format!(" ({copy})"));
+        }
+        let mut note = kept.clone();
+        note.push(".trashinfo");
+        let note = info.join(note);
+        let mut file = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&note)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        let place = files.join(&kept);
+        let text = format!(
+            "[Trash Info]\nPath={}\nDeletionDate={}\n",
+            escaped(&absolute),
+            local_time()
+        );
+        let moved = file
+            .write_all(text.as_bytes())
+            .and_then(|()| file.sync_all())
+            .and_then(|()| match fs::symlink_metadata(&place) {
+                Ok(_) => Err(failed(format!("{} is there already", place.display()))),
+                Err(_) => fs::rename(&absolute, &place),
+            });
+        if let Err(error) = moved {
+            let _ = fs::remove_file(&note);
+            return Err(error);
+        }
+        return Ok(place);
+    }
+    Err(failed(format!(
+        "{}: {COPIES} files with this name are in the trash already",
+        absolute.display()
+    )))
 }
