@@ -5,8 +5,43 @@ use gtk4 as gtk;
 use super::{Control, Row};
 use crate::look::{Hint, Weakly, said};
 
+const DAY: i32 = 24 * 60;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Time,
+    Text,
+}
+
 struct Field {
+    kind: Kind,
     field: gtk::Editable,
+}
+
+fn minutes(text: &str) -> Option<i32> {
+    let (hours, minutes) = text.trim().split_once(':')?;
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    if !digits(hours) || hours.len() > 2 || minutes.len() != 2 || !digits(minutes) {
+        return None;
+    }
+    let (hours, minutes): (i32, i32) = (hours.parse().ok()?, minutes.parse().ok()?);
+    (hours < 24 && minutes < 60).then_some(hours * 60 + minutes)
+}
+
+fn clock(minutes: i32) -> String {
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
+fn quarter(text: &str, fallback: &str, direction: i32) -> String {
+    let now = minutes(text)
+        .or_else(|| minutes(fallback))
+        .unwrap_or(7 * 60);
+    let next = if direction > 0 {
+        (now / 15 + 1) * 15
+    } else {
+        ((now + 14) / 15 - 1) * 15
+    };
+    clock(next.rem_euclid(DAY))
 }
 
 impl Field {
@@ -17,6 +52,12 @@ impl Field {
                 row.grab_focus();
             }
             gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => self.typed(row),
+            gdk::Key::Up | gdk::Key::Down if self.kind == Kind::Time => {
+                let direction = if key == gdk::Key::Up { 1 } else { -1 };
+                self.field
+                    .set_text(&quarter(&self.field.text(), &row.value(), direction));
+                self.field.set_position(-1);
+            }
             _ => return false,
         }
         true
@@ -24,7 +65,17 @@ impl Field {
 
     fn typed(&self, row: &Row) {
         let text = self.field.text().to_string();
-        row.report(text);
+        match self.kind {
+            Kind::Time => {
+                let Some(minutes) = minutes(&text) else {
+                    self.restore(row);
+                    return;
+                };
+                self.field.set_text(&clock(minutes));
+                row.report(clock(minutes));
+            }
+            Kind::Text => row.report(text),
+        }
         row.grab_focus();
     }
 
@@ -38,16 +89,23 @@ impl Field {
 
 impl Control for Field {
     fn set(&self, value: &str) -> Option<String> {
-        let value = value.to_string();
+        let value = match self.kind {
+            Kind::Time => clock(minutes(value)?),
+            Kind::Text => value.to_string(),
+        };
         self.field.set_text(&value);
         Some(value)
     }
 
     fn hints(&self, editing: bool) -> Vec<Hint> {
-        if editing {
-            said(&[("Enter", "save"), ("Esc", "cancel")])
-        } else {
-            said(&[("Enter", "edit")])
+        match (editing, self.kind) {
+            (false, _) => said(&[("Enter", "edit")]),
+            (true, Kind::Time) => said(&[
+                ("Up Down", "15 minutes"),
+                ("Enter", "save"),
+                ("Esc", "cancel"),
+            ]),
+            (true, _) => said(&[("Enter", "save"), ("Esc", "cancel")]),
         }
     }
 
@@ -57,15 +115,20 @@ impl Control for Field {
 }
 
 impl Row {
-    fn field(label: &str, value: &str, field: &impl IsA<gtk::Editable>) -> Row {
+    fn field(label: &str, kind: Kind, value: &str, field: &impl IsA<gtk::Editable>) -> Row {
         let field = field.upcast_ref::<gtk::Editable>();
         field.set_text(value);
+        let class = match kind {
+            Kind::Time => "time",
+            Kind::Text => "text",
+        };
         let control = Field {
+            kind,
             field: field.clone(),
         };
         let row = Row::build(
             label,
-            "text",
+            class,
             value.to_string(),
             control,
             &[field.upcast_ref()],
@@ -89,11 +152,20 @@ impl Row {
         row
     }
 
+    pub fn time(label: &str, value: &str) -> Row {
+        let entry = gtk::Entry::builder()
+            .width_chars(5)
+            .max_width_chars(5)
+            .placeholder_text("07:00")
+            .build();
+        Row::field(label, Kind::Time, value, &entry)
+    }
+
     pub fn text(label: &str, value: &str) -> Row {
         let entry = gtk::Entry::builder()
             .width_chars(12)
             .max_width_chars(24)
             .build();
-        Row::field(label, value, &entry)
+        Row::field(label, Kind::Text, value, &entry)
     }
 }
