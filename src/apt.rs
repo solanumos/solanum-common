@@ -419,6 +419,38 @@ impl Run {
             each(Event::new(Kind::Skip, &t("Stopped, nothing changed", &[])));
             return Err(self::stopped());
         }
+        if self.changes() {
+            let asked = matches!(self.action, Action::Install | Action::Reinstall);
+            match self.plan() {
+                Err(error) => {
+                    each(Event::new(
+                        Kind::Fail,
+                        &t("apt-get can't plan this: %s", &[&error.to_string()]),
+                    ));
+                    return Err(ending(FAILED));
+                }
+                Ok(plan) if !plan.refused.is_empty() => {
+                    each(Event::new(
+                        Kind::Fail,
+                        &t(
+                            "This would remove %s, which the system needs, so nothing changed",
+                            &[&listed(&plan.refused)],
+                        ),
+                    ));
+                    return Err(ending(REFUSED));
+                }
+                Ok(plan)
+                    if !asked
+                        && plan.install.is_empty()
+                        && plan.upgrade.is_empty()
+                        && plan.remove.is_empty() =>
+                {
+                    each(Event::new(Kind::Ok, &t("Nothing needs changing", &[])));
+                    return Ok(());
+                }
+                Ok(_) => {}
+            }
+        }
         each(Event::new(Kind::Busy, &self.starting()));
         let ending = self.apt(each, &stopped);
         if !ending.ok() {
