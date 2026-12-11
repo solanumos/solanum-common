@@ -337,10 +337,12 @@ impl Theme {
                 break;
             }
         }
-        let keys: Vec<&str> = self.aliases.iter().map(|(key, _)| key.as_str()).collect();
-        self.missing = awk::order(&keys)
-            .into_iter()
-            .find(|key| !resolved.contains_key(key));
+        self.missing = self
+            .aliases
+            .iter()
+            .map(|(key, _)| key)
+            .find(|key| !resolved.contains_key(*key))
+            .cloned();
         self.resolved = resolved;
     }
 
