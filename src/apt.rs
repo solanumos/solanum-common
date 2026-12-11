@@ -31,6 +31,18 @@ pub struct Plan {
     pub refused: Vec<String>,
 }
 
+fn package(name: &str) -> bool {
+    let mut letters = name.bytes();
+    let first = letters
+        .next()
+        .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit());
+    first
+        && name.len() <= 100
+        && letters.all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'+' | b'.' | b'-')
+        })
+}
+
 impl Default for Run {
     fn default() -> Run {
         Run::new()
@@ -86,6 +98,19 @@ impl Run {
         )
     }
 
+    fn checked(&self) -> io::Result<()> {
+        let wrong = |text: String| io::Error::new(io::ErrorKind::InvalidInput, text);
+        if self.named() && self.names.is_empty() {
+            return Err(wrong(t("Name at least one package", &[])));
+        }
+        for name in &self.names {
+            if !package(name) {
+                return Err(wrong(t("%s isn't a package's name", &[name])));
+            }
+        }
+        Ok(())
+    }
+
     fn args(&self) -> Vec<String> {
         let mut args: Vec<String> = match self.action {
             Action::Update => vec!["update".into()],
@@ -108,6 +133,7 @@ impl Run {
     }
 
     pub fn simulate(&self) -> io::Result<Plan> {
+        self.checked()?;
         self.plan()
     }
 
