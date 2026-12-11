@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -44,6 +45,12 @@ pub struct Event {
     pub total: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Given(String),
+    Stopped,
+}
+
 #[derive(Default)]
 pub(crate) struct Lines {
     line: Vec<u8>,
@@ -51,6 +58,8 @@ pub(crate) struct Lines {
 
 #[derive(Default)]
 struct Heard {
+    answers: VecDeque<String>,
+    asking: bool,
     stopped: bool,
     closed: bool,
 }
@@ -208,6 +217,15 @@ impl fmt::Display for Event {
     }
 }
 
+impl Answer {
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Answer::Given(text) => Some(text),
+            Answer::Stopped => None,
+        }
+    }
+}
+
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -290,6 +308,10 @@ fn heard(listener: &Listener, line: &[u8]) {
     let mut heard = locked(&listener.heard);
     match object.get("kind").and_then(Value::as_str) {
         Some("stop") => heard.stopped = true,
+        Some("answer") if heard.asking => {
+            let text = object.get("text").and_then(Value::as_str).unwrap_or("");
+            heard.answers.push_back(text.to_string());
+        }
         _ => return,
     }
     listener.changed.notify_all();
@@ -317,6 +339,39 @@ fn speak(event: &Event) {
 pub fn send(event: &Event) {
     listener();
     speak(event);
+}
+
+pub fn ask(event: &Event) -> Answer {
+    let listener = listener();
+    {
+        let mut heard = locked(&listener.heard);
+        if heard.stopped || heard.closed {
+            return Answer::Stopped;
+        }
+        heard.answers.clear();
+        heard.asking = true;
+    }
+    speak(event);
+    let mut heard = locked(&listener.heard);
+    loop {
+        while let Some(answer) = heard.answers.pop_front() {
+            let fits = event.kind != Kind::Choose
+                || event.items.is_empty()
+                || event.items.contains(&answer);
+            if fits {
+                heard.asking = false;
+                return Answer::Given(answer);
+            }
+        }
+        if heard.stopped || heard.closed {
+            heard.asking = false;
+            return Answer::Stopped;
+        }
+        heard = listener
+            .changed
+            .wait(heard)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
 }
 
 pub fn stopped() -> bool {
