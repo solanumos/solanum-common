@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use gtk::gdk;
 use gtk::prelude::*;
 use gtk4 as gtk;
@@ -7,14 +9,25 @@ use crate::look::{Hint, Weakly, across, said};
 
 struct Choice {
     menu: gtk::DropDown,
-    values: Vec<String>,
-    labels: Vec<String>,
+    values: RefCell<Vec<String>>,
+    labels: RefCell<Vec<String>>,
 }
 
 impl Choice {
     fn at(&self, value: &str) -> Option<u32> {
-        let at = self.values.iter().position(|each| each == value)?;
+        let at = self.values.borrow().iter().position(|each| each == value)?;
         u32::try_from(at).ok()
+    }
+
+    fn fill(&self, choices: &[(&str, &str)], value: &str) {
+        let labels: Vec<&str> = choices.iter().map(|(_, label)| *label).collect();
+        self.values
+            .replace(choices.iter().map(|(value, _)| value.to_string()).collect());
+        self.labels
+            .replace(labels.iter().map(|label| label.to_string()).collect());
+        self.menu.set_model(Some(&gtk::StringList::new(&labels)));
+        self.menu
+            .set_selected(self.at(value).unwrap_or(gtk::INVALID_LIST_POSITION));
     }
 }
 
@@ -33,7 +46,7 @@ impl Control for Choice {
     }
 
     fn key(&self, _: &Row, key: gdk::Key, _: bool) -> bool {
-        let count = i64::try_from(self.values.len())
+        let count = i64::try_from(self.values.borrow().len())
             .ok()
             .filter(|count| *count > 0);
         let (Some(direction), Some(count)) = (across(key), count) else {
@@ -51,24 +64,20 @@ impl Control for Choice {
 
     fn spoken(&self, value: &str) -> String {
         self.at(value)
-            .and_then(|at| self.labels.get(at as usize))
-            .cloned()
+            .and_then(|at| self.labels.borrow().get(at as usize).cloned())
             .unwrap_or_default()
     }
 }
 
 impl Row {
     pub fn choice(label: &str, choices: &[(&str, &str)], value: &str) -> Row {
-        let labels: Vec<String> = choices.iter().map(|(_, label)| label.to_string()).collect();
-        let values: Vec<String> = choices.iter().map(|(value, _)| value.to_string()).collect();
-        let menu =
-            gtk::DropDown::from_strings(&labels.iter().map(String::as_str).collect::<Vec<_>>());
+        let menu = gtk::DropDown::from_strings(&[]);
         let choice = Choice {
             menu: menu.clone(),
-            values: values.clone(),
-            labels,
+            values: RefCell::default(),
+            labels: RefCell::default(),
         };
-        menu.set_selected(choice.at(value).unwrap_or(gtk::INVALID_LIST_POSITION));
+        choice.fill(choices, value);
         let row = Row::build(
             label,
             "choice",
@@ -79,9 +88,19 @@ impl Row {
         row.labels(&menu);
         let weak = row.downgrade();
         menu.connect_selected_notify(move |menu| {
-            if let Some(value) = values.get(menu.selected() as usize) {
-                weak.with(|row| row.report(value.clone()));
-            }
+            weak.with(|row| {
+                let mut value = None;
+                row.with::<Choice>(|choice| {
+                    value = choice
+                        .values
+                        .borrow()
+                        .get(menu.selected() as usize)
+                        .cloned();
+                });
+                if let Some(value) = value {
+                    row.report(value);
+                }
+            })
         });
         let popover = std::iter::successors(menu.first_child(), |child| child.next_sibling())
             .find_map(|child| child.downcast::<gtk::Popover>().ok());
@@ -89,5 +108,11 @@ impl Row {
             row.hold(&popover);
         }
         row
+    }
+
+    pub fn choices(&self, choices: &[(&str, &str)]) {
+        let value = self.value();
+        self.with::<Choice>(|choice| self.quietly(|| choice.fill(choices, &value)));
+        self.state().value.replace(value);
     }
 }
