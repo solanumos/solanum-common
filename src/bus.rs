@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::pin::pin;
@@ -7,12 +8,15 @@ pub use zbus;
 use zbus::export::futures_util::future::{Either, select};
 use zbus::export::serde::de::DeserializeOwned;
 use zbus::proxy::{Builder, CacheProperties};
-use zbus::zvariant::{DynamicType, Type};
+use zbus::zvariant::{DynamicType, OwnedValue, Type, Value};
 use zbus::{Connection, Proxy};
 
 pub const LIMIT: Duration = Duration::from_secs(5);
 const DAEMON: &str = "org.freedesktop.DBus";
 const DAEMON_PATH: &str = "/org/freedesktop/DBus";
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+
+pub type Props = HashMap<String, OwnedValue>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Which {
@@ -52,6 +56,10 @@ fn failed(error: zbus::Error) -> io::Error {
         _ => io::ErrorKind::Other,
     };
     io::Error::new(kind, error.to_string())
+}
+
+pub(crate) fn unreadable(what: impl std::fmt::Display) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what.to_string())
 }
 
 pub(crate) fn within<T>(
@@ -127,6 +135,42 @@ impl Bus {
                 .await?;
             proxy.call(method, body).await
         })
+    }
+
+    pub fn property<T>(
+        &self,
+        service: &str,
+        path: &str,
+        interface: &str,
+        name: &str,
+    ) -> io::Result<T>
+    where
+        T: TryFrom<OwnedValue>,
+        <T as TryFrom<OwnedValue>>::Error: std::fmt::Display,
+    {
+        let value: OwnedValue = self.call(service, path, PROPERTIES, "Get", &(interface, name))?;
+        T::try_from(value).map_err(|error| unreadable(format!("{interface}.{name}: {error}")))
+    }
+
+    pub fn properties(&self, service: &str, path: &str, interface: &str) -> io::Result<Props> {
+        self.call(service, path, PROPERTIES, "GetAll", &(interface,))
+    }
+
+    pub fn set<'v>(
+        &self,
+        service: &str,
+        path: &str,
+        interface: &str,
+        name: &str,
+        value: impl Into<Value<'v>>,
+    ) -> io::Result<()> {
+        self.call(
+            service,
+            path,
+            PROPERTIES,
+            "Set",
+            &(interface, name, value.into()),
+        )
     }
 
     pub fn names(&self) -> io::Result<Vec<String>> {
