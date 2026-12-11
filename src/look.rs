@@ -53,6 +53,14 @@ fn said(table: &[(&str, &str)]) -> Vec<Hint> {
         .collect()
 }
 
+fn across(key: gdk::Key) -> Option<i32> {
+    match key {
+        gdk::Key::Left | gdk::Key::KP_Left => Some(-1),
+        gdk::Key::Right | gdk::Key::KP_Right => Some(1),
+        _ => None,
+    }
+}
+
 fn down(key: gdk::Key) -> Option<i32> {
     match key {
         gdk::Key::Up | gdk::Key::KP_Up => Some(-1),

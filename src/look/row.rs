@@ -1,3 +1,4 @@
+mod choice;
 mod plain;
 mod toggle;
 
@@ -10,7 +11,7 @@ use gtk::{gdk, glib};
 use gtk4 as gtk;
 
 use super::marks::{Mark, told};
-use super::{Heard, Hint, caption};
+use super::{Heard, Hint, Weakly, caption};
 use crate::log;
 use crate::status::Status;
 
@@ -136,6 +137,21 @@ impl Row {
             .state()
             .name
             .upcast_ref()])]);
+    }
+
+    fn hold(&self, popover: &impl IsA<gtk::Popover>) {
+        let weak = self.downgrade();
+        popover.connect_closed(move |_| {
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || weak.with(|row| row.back()));
+        });
+    }
+
+    fn back(&self) {
+        let focus = self.root().and_then(|root| root.focus());
+        if focus.is_none_or(|focus| focus.is_ancestor(self)) {
+            self.grab_focus();
+        }
     }
 
     pub fn help(self, text: &str) -> Row {
