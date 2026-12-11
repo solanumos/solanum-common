@@ -50,6 +50,19 @@ impl fmt::Display for Colour {
     }
 }
 
+fn linear(channel: u8) -> f64 {
+    let value = f64::from(channel) / 255.0;
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn channel(value: f64) -> u8 {
+    (value * 255.0).round_ties_even().clamp(0.0, 255.0) as u8
+}
+
 impl Colour {
     pub const BLACK: Colour = Colour { r: 0, g: 0, b: 0 };
     pub const WHITE: Colour = Colour {
@@ -69,6 +82,66 @@ impl Colour {
             g: pair(2)?,
             b: pair(4)?,
         })
+    }
+
+    fn channels(self) -> [u8; 3] {
+        [self.r, self.g, self.b]
+    }
+
+    fn from_channels([r, g, b]: [u8; 3]) -> Colour {
+        Colour { r, g, b }
+    }
+
+    pub fn luminance(self) -> f64 {
+        0.2126 * linear(self.r) + 0.7152 * linear(self.g) + 0.0722 * linear(self.b)
+    }
+
+    pub fn contrast(self, other: Colour) -> f64 {
+        let (one, two) = (self.luminance(), other.luminance());
+        (one.max(two) + 0.05) / (one.min(two) + 0.05)
+    }
+
+    pub fn dark(self) -> bool {
+        self.contrast(Colour::WHITE) >= self.contrast(Colour::BLACK)
+    }
+
+    pub fn mix(self, other: Colour, percent: u8) -> Colour {
+        let percent = u32::from(percent.min(100));
+        let one = self.channels();
+        let two = other.channels();
+        Colour::from_channels(std::array::from_fn(|at| {
+            let value =
+                (u32::from(one[at]) * (100 - percent) + u32::from(two[at]) * percent + 50) / 100;
+            value as u8
+        }))
+    }
+
+    pub fn blend(self, other: Colour, share: f64) -> Colour {
+        let one = self.channels();
+        let two = other.channels();
+        Colour::from_channels(std::array::from_fn(|at| {
+            let from = f64::from(one[at]) / 255.0;
+            let to = f64::from(two[at]) / 255.0;
+            channel(from + (to - from) * share)
+        }))
+    }
+
+    pub fn readable(self, background: Colour, ratio: f64) -> Colour {
+        if self.contrast(background) >= ratio {
+            return self;
+        }
+        let toward = if background.dark() {
+            Colour::WHITE
+        } else {
+            Colour::BLACK
+        };
+        let mut moved = self;
+        let mut percent = 5;
+        while percent <= 100 && moved.contrast(background) < ratio {
+            moved = self.mix(toward, percent);
+            percent += 5;
+        }
+        moved
     }
 }
 
@@ -423,4 +496,163 @@ impl fmt::Display for Theme {
         }
         Ok(())
     }
+}
+
+const HUE_CHROMA: f64 = 0.11;
+const BRIGHT_CHROMA: f64 = 0.09;
+const ACCENT_CHROMA: f64 = 0.04;
+const STEPS: usize = 40;
+const SLACK: f64 = 1e-4;
+const ANGLES: [(&str, f64); 7] = [
+    ("red", 25.0),
+    ("orange", 55.0),
+    ("yellow", 95.0),
+    ("green", 145.0),
+    ("cyan", 200.0),
+    ("blue", 250.0),
+    ("magenta", 330.0),
+];
+const SLOTS: [(&str, usize); 6] = [
+    ("red", 1),
+    ("green", 2),
+    ("yellow", 3),
+    ("blue", 4),
+    ("magenta", 5),
+    ("cyan", 6),
+];
+
+fn cube(value: f64) -> f64 {
+    value * (value * value)
+}
+
+fn oklab(lightness: f64, chroma: f64, hue: f64) -> [f64; 3] {
+    let radians = hue * (std::f64::consts::PI / 180.0);
+    let (a, b) = (chroma * radians.cos(), chroma * radians.sin());
+    let l = cube(lightness + 0.3963377774 * a + 0.2158037573 * b);
+    let m = cube(lightness - 0.1055613458 * a - 0.0638541728 * b);
+    let s = cube(lightness - 0.0894841775 * a - 1.2914855480 * b);
+    [
+        4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+    ]
+}
+
+fn gamma(value: f64) -> f64 {
+    if value <= 0.0031308 {
+        12.92 * value
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn oklch(lightness: f64, chroma: f64, hue: f64) -> Colour {
+    let inside = |rgb: [f64; 3]| {
+        rgb.iter()
+            .all(|value| (-SLACK..=1.0 + SLACK).contains(value))
+    };
+    let mut chroma = chroma;
+    while chroma > 0.0 && !inside(oklab(lightness, chroma, hue)) {
+        chroma -= 0.002;
+    }
+    let rgb = oklab(lightness, chroma.max(0.0), hue);
+    Colour::from_channels(rgb.map(|value| channel(gamma(value.clamp(0.0, 1.0)))))
+}
+
+fn hue_of(colour: Colour) -> (f64, f64) {
+    let [r, g, b] = colour.channels().map(linear);
+    let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
+    let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
+    let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
+    let x = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
+    let y = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+    let angle = (y.atan2(x) / (std::f64::consts::PI / 180.0) + 360.0) % 360.0;
+    (angle, x.hypot(y))
+}
+
+fn nearest_hue(accent: Colour) -> Option<&'static str> {
+    let (at, chroma) = hue_of(accent);
+    if chroma < ACCENT_CHROMA {
+        return None;
+    }
+    let mut nearest = None;
+    let mut distance = 360.0;
+    for (name, angle) in ANGLES {
+        let gap = (at - angle).abs().min(360.0 - (at - angle).abs());
+        if gap < distance {
+            nearest = Some(name);
+            distance = gap;
+        }
+    }
+    nearest
+}
+
+fn hue_for(background: Colour, angle: f64, chroma: f64, target: f64) -> Colour {
+    let (mut low, mut high) = (0.0, 1.0);
+    let dark = background.dark();
+    for _ in 0..STEPS {
+        let middle = (low + high) / 2.0;
+        if (oklch(middle, chroma, angle).contrast(background) < target) == dark {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    oklch(if dark { high } else { low }, chroma, angle)
+}
+
+fn paint(theme: &mut Theme, key: &str, colour: Colour) {
+    put(&mut theme.values, key, colour.to_string());
+}
+
+pub fn palette(background: Colour, foreground: Colour, accent: Colour) -> Theme {
+    let dark = background.dark();
+    let shares = if dark {
+        [0.055, 0.102, 0.18, 0.64]
+    } else {
+        [0.047, 0.098, 0.169, 0.64]
+    };
+    let [raise, dim, line, muted] = shares.map(|share| background.blend(foreground, share));
+    let mut theme = Theme::default();
+    let mode = if dark { "dark" } else { "light" };
+    put(&mut theme.values, "mode", mode.to_string());
+    for (key, colour) in [
+        ("bg", background),
+        ("fg", foreground),
+        ("fg-2", muted),
+        ("raise", raise),
+        ("line", line),
+        ("dim", dim),
+        ("accent", accent),
+        ("color0", background),
+        ("color7", foreground),
+        ("color8", muted),
+        ("color15", foreground),
+    ] {
+        paint(&mut theme, key, colour);
+    }
+    let nearest = nearest_hue(accent);
+    for (name, slot) in SLOTS {
+        let angle = ANGLES
+            .iter()
+            .find(|(each, _)| *each == name)
+            .map_or(0.0, |(_, angle)| *angle);
+        let (low, high) = if name == "yellow" {
+            (7.5, 9.5)
+        } else {
+            (6.0, 8.0)
+        };
+        let (base, bright) = match nearest {
+            None => (muted, foreground),
+            Some(hue) if hue == name => (accent, hue_for(background, angle, BRIGHT_CHROMA, high)),
+            Some(_) => (
+                hue_for(background, angle, HUE_CHROMA, low),
+                hue_for(background, angle, BRIGHT_CHROMA, high),
+            ),
+        };
+        paint(&mut theme, &format!("color{slot}"), base);
+        paint(&mut theme, &format!("color{}", slot + 8), bright);
+    }
+    theme.resolve();
+    theme
 }
