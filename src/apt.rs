@@ -279,16 +279,30 @@ impl Run {
                 !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit())
             })
         });
-        journal
-            || crate::fs::read_text(&self.at(STATUS), LONGEST).is_ok_and(|text| {
-                text.lines()
-                    .filter_map(|line| line.strip_prefix("Status:"))
-                    .any(|status| {
-                        let words: Vec<&str> = status.split_whitespace().collect();
-                        words.get(1) == Some(&"reinstreq")
-                            || words.get(2).is_some_and(|state| HALF.contains(state))
-                    })
-            })
+        journal || !self.half().is_empty()
+    }
+
+    fn half(&self) -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        let Ok(text) = crate::fs::read_text(&self.at(STATUS), LONGEST) else {
+            return found;
+        };
+        let mut name = "";
+        for line in text.lines() {
+            if line.is_empty() {
+                name = "";
+            } else if let Some(package) = line.strip_prefix("Package:") {
+                name = package.trim();
+            } else if let Some(status) = line.strip_prefix("Status:") {
+                let words: Vec<&str> = status.split_whitespace().collect();
+                let half = words.get(1) == Some(&"reinstreq")
+                    || words.get(2).is_some_and(|state| HALF.contains(state));
+                if half && !name.is_empty() && !found.iter().any(|known| known == name) {
+                    found.push(name.to_string());
+                }
+            }
+        }
+        found
     }
 
     fn kept(&self, name: &str) -> bool {
@@ -654,7 +668,16 @@ impl Run {
                 || ending.to_string(),
                 |line| line.trim_start_matches("E:").trim().to_string(),
             );
-        each(Event::new(Kind::Fail, &t("apt-get failed: %s", &[&why])));
+        let half = self.half();
+        let text = if half.is_empty() {
+            t("apt-get failed: %s", &[&why])
+        } else {
+            t(
+                "apt-get failed: %s, and dpkg left %s half set up",
+                &[&why, &listed(&half)],
+            )
+        };
+        each(Event::new(Kind::Fail, &text));
         ending
     }
 
