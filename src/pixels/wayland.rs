@@ -22,7 +22,9 @@ use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::clie
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
-use smithay_client_toolkit::seat::keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers as Held};
+use smithay_client_toolkit::seat::keyboard::{
+    KeyEvent, KeyboardHandler, Keysym, Modifiers as Held, RepeatInfo,
+};
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::session_lock::{
@@ -302,6 +304,12 @@ impl Drop for Shown {
     }
 }
 
+struct Repeating {
+    keyboard: WlKeyboard,
+    event: KeyEvent,
+    token: RegistrationToken,
+}
+
 struct State<P: Program> {
     program: P,
     name: String,
@@ -322,6 +330,8 @@ struct State<P: Program> {
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
     modifiers: Modifiers,
+    repeat: Option<(Duration, Duration)>,
+    repeating: Option<Repeating>,
     timer: Option<RegistrationToken>,
     locked: bool,
     unlocking: bool,
@@ -393,6 +403,8 @@ fn run<P: Program>(program: P, name: &str, locking: bool) -> io::Result<()> {
         keyboard: None,
         pointer: None,
         modifiers: Modifiers::default(),
+        repeat: Some((Duration::from_millis(600), Duration::from_millis(40))),
+        repeating: None,
         timer: None,
         locked: false,
         unlocking: false,
@@ -699,6 +711,41 @@ impl<P: Program> State<P> {
         shown.buffer = Some(buffer);
     }
 
+    fn press(&mut self, keyboard: &WlKeyboard, event: KeyEvent) {
+        self.stop_repeat();
+        let repeat = self.repeat.filter(|_| !event.keysym.is_modifier_key());
+        if let Some((delay, gap)) = repeat {
+            let timer = Timer::from_duration(delay);
+            let token = self
+                .handle
+                .insert_source(timer, move |_, _, state: &mut State<P>| {
+                    let Some(repeating) = &state.repeating else {
+                        return TimeoutAction::Drop;
+                    };
+                    let event = repeating.event.clone();
+                    state.key(event, true);
+                    TimeoutAction::ToDuration(gap)
+                });
+            if let Ok(token) = token {
+                self.repeating = Some(Repeating {
+                    keyboard: keyboard.clone(),
+                    event: event.clone(),
+                    token,
+                });
+            }
+        }
+        self.key(event, false);
+    }
+
+    fn stop_repeat(&mut self) {
+        if let Some(repeating) = self.repeating.take() {
+            self.handle.remove(repeating.token);
+            if let Some(text) = repeating.event.utf8 {
+                wipe(text);
+            }
+        }
+    }
+
     fn key(&mut self, event: KeyEvent, repeat: bool) {
         let input = Input::Key(Key {
             sym: event.keysym,
@@ -853,13 +900,7 @@ impl<P: Program> SeatHandler for State<P> {
         capability: Capability,
     ) {
         if capability == Capability::Keyboard && self.keyboard.is_none() {
-            let repeat = Box::new(|state: &mut State<P>, _: &WlKeyboard, event: KeyEvent| {
-                state.key(event, true);
-            });
-            self.keyboard = self
-                .seats
-                .get_keyboard_with_repeat(qh, &seat, None, self.handle.clone(), repeat)
-                .ok();
+            self.keyboard = self.seats.get_keyboard(qh, &seat, None).ok();
         }
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
@@ -874,6 +915,7 @@ impl<P: Program> SeatHandler for State<P> {
         capability: Capability,
     ) {
         if capability == Capability::Keyboard {
+            self.stop_repeat();
             if let Some(keyboard) = self.keyboard.take() {
                 keyboard.release();
             }
@@ -909,27 +951,50 @@ impl<P: Program> KeyboardHandler for State<P> {
         _: &WlSurface,
         _: u32,
     ) {
+        self.stop_repeat();
     }
 
     fn press_key(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlKeyboard,
+        keyboard: &WlKeyboard,
         _: u32,
         event: KeyEvent,
     ) {
-        self.key(event, false);
+        self.press(keyboard, event);
     }
 
     fn release_key(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlKeyboard,
+        keyboard: &WlKeyboard,
         _: u32,
-        _: KeyEvent,
+        event: KeyEvent,
     ) {
+        let held = self.repeating.as_ref().is_some_and(|repeating| {
+            repeating.keyboard == *keyboard && repeating.event.raw_code == event.raw_code
+        });
+        if held {
+            self.stop_repeat();
+        }
+    }
+
+    fn update_repeat_info(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        info: RepeatInfo,
+    ) {
+        self.repeat = match info {
+            RepeatInfo::Repeat { rate, delay } => Some((
+                Duration::from_millis(u64::from(delay)),
+                Duration::from_micros(1_000_000 / u64::from(rate.get())),
+            )),
+            RepeatInfo::Disable => None,
+        };
     }
 
     fn update_modifiers(
