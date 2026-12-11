@@ -7,3 +7,5 @@ publish = false
 
 [dependencies]
 libc = "0.2.169"
+log = { version = "0.4.26", features = ["std"] }
+systemd-journal-logger = "2.2.0"
