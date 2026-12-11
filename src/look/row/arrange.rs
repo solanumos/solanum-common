@@ -1,11 +1,11 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use gtk::prelude::*;
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
 
 use super::{Control, Row};
-use crate::look::{Hint, Weakly, caption};
+use crate::look::{Hint, Weakly, across, caption, down, said};
 use crate::words::t;
 
 struct Arrange {
@@ -14,6 +14,8 @@ struct Arrange {
     names: Vec<(String, String)>,
     parts: RefCell<Vec<Vec<String>>>,
     rest: RefCell<String>,
+    line: Cell<usize>,
+    at: Cell<usize>,
 }
 
 fn split(value: &str, count: usize) -> (Vec<Vec<String>>, String) {
@@ -46,16 +48,45 @@ fn named(widget: &gtk::Widget) {
     }
 }
 
+fn step(from: usize, direction: i32, count: usize) -> Option<usize> {
+    from.checked_add_signed(direction as isize)
+        .filter(|to| *to < count)
+}
+
 impl Arrange {
     fn label(&self, name: &str) -> String {
         let found = self.names.iter().find(|(each, _)| each == name);
         found.map_or_else(|| name.to_string(), |(_, label)| label.clone())
     }
 
+    fn spot(&self) -> usize {
+        self.at
+            .get()
+            .min(self.parts.borrow()[self.line.get()].len())
+    }
+
+    fn adding(&self) -> bool {
+        self.spot() == self.parts.borrow()[self.line.get()].len()
+    }
+
     fn value(&self) -> String {
         let parts = self.parts.borrow();
         let lines: Vec<String> = parts.iter().map(|names| names.join(" ")).collect();
         lines.join("|") + &self.rest.borrow()
+    }
+
+    fn place(&self) -> String {
+        let parts = self.parts.borrow();
+        let (line, spot) = (self.line.get(), self.spot());
+        let names = &parts[line];
+        let what = names
+            .get(spot)
+            .map_or_else(|| t("Add", &[]), |name| self.label(name));
+        let (place, count) = (spot + 1, names.len() + 1);
+        t(
+            "%s, %s of %s, %s",
+            &[&what, &place, &count, &self.lines[line].0],
+        )
     }
 
     fn save(&self, next: Vec<Vec<String>>) {
@@ -73,16 +104,22 @@ impl Arrange {
             while let Some(child) = strip.first_child() {
                 strip.remove(&child);
             }
-            for name in names {
+            for (at, name) in names.iter().enumerate() {
                 let chip = gtk::Button::builder()
                     .label(self.label(name))
                     .focusable(false)
                     .build();
                 chip.add_css_class("name");
+                let weak = self.row.clone();
+                chip.connect_clicked(move |_| {
+                    weak.with(|row| row.with(|arrange: &Arrange| arrange.go(line, at)));
+                });
                 strip.append(&chip);
             }
             strip.append(&self.adder(line, &placed));
         }
+        drop(parts);
+        self.point();
     }
 
     fn adder(&self, line: usize, placed: &[String]) -> gtk::MenuButton {
@@ -107,12 +144,38 @@ impl Arrange {
         adder
     }
 
+    fn point(&self) {
+        let (line, spot) = (self.line.get(), self.spot());
+        for (index, (_, strip)) in self.lines.iter().enumerate() {
+            let chips = std::iter::successors(strip.first_child(), |chip| chip.next_sibling());
+            for (at, chip) in chips.enumerate() {
+                if (index, at) == (line, spot) {
+                    chip.add_css_class("cursor");
+                } else {
+                    chip.remove_css_class("cursor");
+                }
+            }
+        }
+    }
+
+    fn go(&self, line: usize, at: usize) {
+        self.line.set(line);
+        self.at.set(at);
+        self.point();
+        if let Some(row) = self.row.upgrade() {
+            row.grab_focus();
+            row.say(&self.place());
+        }
+    }
+
     fn add(&self, line: usize, name: &str) {
         let mut next = self.parts.borrow().clone();
         let Some(names) = next.get_mut(line) else {
             return;
         };
         names.push(name.to_string());
+        self.line.set(line);
+        self.at.set(names.len() - 1);
         self.save(next);
         if let Some(row) = self.row.upgrade() {
             row.grab_focus();
@@ -130,7 +193,42 @@ impl Control for Arrange {
     }
 
     fn hints(&self, _: bool) -> Vec<Hint> {
-        Vec::new()
+        if self.adding() {
+            said(&[("Left Right", "move"), ("Enter", "add one")])
+        } else {
+            said(&[("Left Right", "move")])
+        }
+    }
+
+    fn activate(&self, row: &Row) {
+        let strip = &self.lines[self.line.get()].1;
+        match strip.last_child().and_downcast::<gtk::MenuButton>() {
+            _ if !self.adding() => {}
+            Some(adder) if adder.is_sensitive() => adder.popup(),
+            _ => row.say(&t("Every one is placed", &[])),
+        }
+    }
+
+    fn key(&self, row: &Row, key: gdk::Key, _: bool) -> bool {
+        let (side, upright) = (across(key), down(key));
+        if let Some(direction) = side {
+            let count = self.parts.borrow()[self.line.get()].len() + 1;
+            let at = (self.spot() as i32 + direction).rem_euclid(count as i32);
+            self.at.set(at as usize);
+        } else if let Some(to) =
+            upright.and_then(|direction| step(self.line.get(), direction, self.lines.len()))
+        {
+            self.line.set(to);
+        } else {
+            return false;
+        }
+        self.point();
+        row.say(&self.place());
+        true
+    }
+
+    fn spoken(&self, _: &str) -> String {
+        self.place()
     }
 }
 
@@ -164,6 +262,8 @@ impl Row {
                 .collect(),
             parts: RefCell::new(parts),
             rest: RefCell::new(rest),
+            line: Cell::new(0),
+            at: Cell::new(0),
         };
         let row = Row::build(label, "arrange", arrange.value(), arrange, &[]);
         row.below(&below);
