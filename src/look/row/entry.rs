@@ -4,6 +4,7 @@ use gtk4 as gtk;
 
 use super::{Control, Row};
 use crate::look::{Hint, Weakly, said};
+use crate::words::t;
 
 const DAY: i32 = 24 * 60;
 
@@ -11,6 +12,7 @@ const DAY: i32 = 24 * 60;
 enum Kind {
     Time,
     Text,
+    Password,
 }
 
 struct Field {
@@ -75,6 +77,10 @@ impl Field {
                 row.report(clock(minutes));
             }
             Kind::Text => row.report(text),
+            Kind::Password => {
+                self.field.set_text("");
+                row.tell(&text);
+            }
         }
         row.grab_focus();
     }
@@ -92,6 +98,7 @@ impl Control for Field {
         let value = match self.kind {
             Kind::Time => clock(minutes(value)?),
             Kind::Text => value.to_string(),
+            Kind::Password => return None,
         };
         self.field.set_text(&value);
         Some(value)
@@ -112,6 +119,13 @@ impl Control for Field {
     fn activate(&self, _: &Row) {
         self.field.grab_focus();
     }
+
+    fn spoken(&self, value: &str) -> String {
+        match self.kind {
+            Kind::Password => t("Taken", &[]),
+            _ => value.to_string(),
+        }
+    }
 }
 
 impl Row {
@@ -121,6 +135,7 @@ impl Row {
         let class = match kind {
             Kind::Time => "time",
             Kind::Text => "text",
+            Kind::Password => "password",
         };
         let control = Field {
             kind,
@@ -167,5 +182,12 @@ impl Row {
             .max_width_chars(24)
             .build();
         Row::field(label, Kind::Text, value, &entry)
+    }
+
+    pub fn password(label: &str) -> Row {
+        let entry = gtk::PasswordEntry::builder().show_peek_icon(true).build();
+        entry.set_width_chars(12);
+        entry.set_max_width_chars(24);
+        Row::field(label, Kind::Password, "", &entry)
     }
 }
