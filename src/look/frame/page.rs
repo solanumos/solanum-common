@@ -10,12 +10,14 @@ pub struct Page(pub(super) Rc<Sheet>);
 
 pub(super) struct Sheet {
     pub(super) id: String,
+    pub(super) label: String,
+    pub(super) help: String,
     pub(super) section: gtk::Box,
     pub(super) list: gtk::ListBox,
 }
 
 impl Page {
-    pub(super) fn new([id, label]: [&str; 2]) -> Page {
+    pub(super) fn new([id, label, help]: [&str; 3]) -> Page {
         let list = gtk::ListBox::new();
         list.add_css_class("rows");
         list.set_selection_mode(gtk::SelectionMode::None);
@@ -24,6 +26,8 @@ impl Page {
         section.append(&list);
         Page(Rc::new(Sheet {
             id: id.to_string(),
+            label: label.to_string(),
+            help: help.to_string(),
             section,
             list,
         }))

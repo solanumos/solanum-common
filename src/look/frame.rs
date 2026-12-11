@@ -8,6 +8,8 @@ use gtk4 as gtk;
 
 pub use page::Page;
 
+use super::caption;
+
 #[derive(Clone)]
 pub struct Frame {
     root: gtk::Box,
@@ -15,6 +17,8 @@ pub struct Frame {
 }
 
 struct Inner {
+    title: gtk::Label,
+    help: gtk::Label,
     sections: gtk::Box,
     pages: RefCell<Vec<Page>>,
     current: RefCell<String>,
@@ -41,13 +45,22 @@ impl Frame {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content.add_css_class("content");
         content.set_hexpand(true);
+        let (title, help) = (caption("", "title"), caption("", "help"));
         let sections = gtk::Box::new(gtk::Orientation::Vertical, 24);
         sections.add_css_class("sections");
-        content.append(&scrolled(&sections));
+        for part in [
+            title.upcast_ref(),
+            help.upcast_ref(),
+            scrolled(&sections).upcast_ref::<gtk::Widget>(),
+        ] {
+            content.append(part);
+        }
         root.append(&content);
         Frame {
             root,
             inner: Rc::new(Inner {
+                title,
+                help,
                 sections,
                 pages: RefCell::default(),
                 current: RefCell::default(),
@@ -59,9 +72,9 @@ impl Frame {
         &self.root
     }
 
-    pub fn page(&self, id: &str, label: &str) -> Page {
+    pub fn page(&self, id: &str, label: &str, help: &str) -> Page {
         let inner = &self.inner;
-        let page = Page::new([id, label]);
+        let page = Page::new([id, label, help]);
         inner.sections.append(&page.0.section);
         inner.pages.borrow_mut().push(page.clone());
         if inner.current.borrow().is_empty() {
@@ -95,6 +108,17 @@ impl Frame {
     }
 
     fn layout(&self) {
+        let inner = &self.inner;
+        let current = self.current();
+        let pages = inner.pages.borrow().clone();
+        let page = pages.iter().find(|page| page.0.id == current);
+        if let Some(page) = page {
+            inner.title.set_text(&page.0.label);
+            inner.help.set_text(&page.0.help);
+        }
+        inner
+            .help
+            .set_visible(page.is_some() && !inner.help.text().is_empty());
         self.refresh();
     }
 
