@@ -498,6 +498,7 @@ impl fmt::Display for Theme {
     }
 }
 
+const TEXT: f64 = 4.5;
 const HUE_CHROMA: f64 = 0.11;
 const BRIGHT_CHROMA: f64 = 0.09;
 const ACCENT_CHROMA: f64 = 0.04;
@@ -612,7 +613,12 @@ pub fn palette(background: Colour, foreground: Colour, accent: Colour) -> Theme 
     } else {
         [0.047, 0.098, 0.169, 0.64]
     };
-    let [raise, dim, line, muted] = shares.map(|share| background.blend(foreground, share));
+    let [raise, dim, line, mut muted] = shares.map(|share| background.blend(foreground, share));
+    let mut share = shares[3];
+    while share < 1.0 && muted.contrast(background) < TEXT {
+        share += 0.005;
+        muted = background.blend(foreground, share);
+    }
     let mut theme = Theme::default();
     let mode = if dark { "dark" } else { "light" };
     put(&mut theme.values, "mode", mode.to_string());
