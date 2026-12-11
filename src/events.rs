@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 use std::io::{self, Write};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -88,6 +89,21 @@ impl fmt::Display for Kind {
     }
 }
 
+pub fn clean(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(char::is_control) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(
+        text.chars()
+            .filter_map(|letter| match letter {
+                letter if letter.is_ascii_whitespace() => Some(' '),
+                letter if letter.is_control() => None,
+                letter => Some(letter),
+            })
+            .collect(),
+    )
+}
+
 impl Event {
     pub fn new(kind: Kind, text: &str) -> Event {
         Event {
@@ -124,6 +140,40 @@ impl Event {
             object.insert("total".to_string(), Value::from(self.total));
         }
         Value::Object(object).to_string()
+    }
+
+    pub fn parse(line: &str) -> Option<Event> {
+        let Value::Object(object) = serde_json::from_str::<Value>(line.trim()).ok()? else {
+            return None;
+        };
+        let kind = Kind::named(object.get("kind")?.as_str()?)?;
+        let text = match object.get("text") {
+            None | Some(Value::Null) => "",
+            Some(text) => text.as_str()?,
+        };
+        let items = match object.get("items") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|item| item.as_str().map(|item| clean(item).into_owned()))
+                .collect::<Option<Vec<String>>>()?,
+            Some(_) => return None,
+        };
+        let number = |key: &str| match object.get(key) {
+            None | Some(Value::Null) => Some(0),
+            Some(value) => value.as_u64(),
+        };
+        let (done, total) = match kind {
+            Kind::Progress => (number("done")?, number("total")?),
+            _ => (0, 0),
+        };
+        Some(Event {
+            kind,
+            text: clean(text).into_owned(),
+            items,
+            done: done.min(total),
+            total,
+        })
     }
 }
 
