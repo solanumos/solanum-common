@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::log;
+
 mod bindings;
 mod zones;
 
@@ -139,8 +141,12 @@ impl Sway {
             .name(String::from("sway-events"))
             .spawn(move || {
                 while let Ok(heard) = received(&listening) {
-                    let Ok(event) = decoded(heard) else {
-                        continue;
+                    let event = match decoded(heard) {
+                        Ok(event) => event,
+                        Err(error) => {
+                            log::journal(format_args!("an event from Sway is skipped: {error}"));
+                            continue;
+                        }
                     };
                     if sender.send(event).is_err() {
                         break;

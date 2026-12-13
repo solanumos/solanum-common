@@ -2,6 +2,7 @@ use std::fmt::Display;
 use std::io::Write;
 use std::path::Path;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::log::{Level, LevelFilter, Log, Metadata, Record};
 use systemd_journal_logger::JournalLog;
@@ -21,6 +22,7 @@ const MODHEX: &[u8] = b"cbdefghijklnrtuv";
 const HIDDEN: &str = "(hidden)";
 
 static STARTED: OnceLock<String> = OnceLock::new();
+static JOURNALED: AtomicBool = AtomicBool::new(false);
 
 struct Stderr {
     name: String,
@@ -56,7 +58,10 @@ fn install(name: &str) -> String {
         None
     };
     let installed = match journal {
-        Some(journal) => journal.with_syslog_identifier(name.clone()).install(),
+        Some(journal) => journal
+            .with_syslog_identifier(name.clone())
+            .install()
+            .inspect(|_| JOURNALED.store(true, Ordering::Relaxed)),
         None => ::log::set_boxed_logger(Box::new(Stderr { name: name.clone() })),
     };
     if installed.is_ok() {
@@ -99,6 +104,13 @@ pub fn warn(text: impl Display) {
 pub fn error(text: impl Display) {
     started();
     ::log::error!("{text}");
+}
+
+pub(crate) fn journal(text: impl Display) {
+    started();
+    if JOURNALED.load(Ordering::Relaxed) {
+        ::log::warn!("{text}");
+    }
 }
 
 fn modhex(bytes: &[u8], at: usize, count: usize) -> bool {
