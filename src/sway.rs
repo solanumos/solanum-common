@@ -16,6 +16,7 @@ pub use swayipc::{Error, Event, EventType, Fallible, Input, Node, NodeType, Outp
 pub use zones::{GAP, Rect, ZONES, Zone, zone};
 
 const PATIENCE: Duration = Duration::from_secs(5);
+const INPUT_EVENT: u32 = 0x8000_0015;
 
 fn socket() -> Fallible<UnixStream> {
     let stream = UnixStream::from(ipc::Connection::new()?);
@@ -24,8 +25,7 @@ fn socket() -> Fallible<UnixStream> {
     Ok(stream)
 }
 
-fn asked(mut socket: &UnixStream, question: ipc::CommandType) -> Fallible<Value> {
-    socket.write_all(&question.encode())?;
+fn received(mut socket: &UnixStream) -> Fallible<(u32, Vec<u8>)> {
     let mut magic = [0; 6];
     let mut size = [0; 4];
     let mut kind = [0; 4];
@@ -35,19 +35,38 @@ fn asked(mut socket: &UnixStream, question: ipc::CommandType) -> Fallible<Value>
     if magic != ipc::MAGIC {
         return Err(Error::InvalidMagic(magic));
     }
-    let mut answer = vec![0; u32::from_ne_bytes(size) as usize];
-    socket.read_exact(&mut answer)?;
-    question.decode((u32::from_ne_bytes(kind), answer))
+    let mut payload = vec![0; u32::from_ne_bytes(size) as usize];
+    socket.read_exact(&mut payload)?;
+    Ok((u32::from_ne_bytes(kind), payload))
 }
 
-fn devices(mut listed: Value) -> Fallible<Vec<Input>> {
-    let all = listed.as_array_mut().into_iter().flatten();
-    for input in all.filter_map(Value::as_object_mut) {
+fn asked(mut socket: &UnixStream, question: ipc::CommandType) -> Fallible<Value> {
+    socket.write_all(&question.encode())?;
+    question.decode(received(socket)?)
+}
+
+fn filled(input: &mut Value) {
+    if let Some(input) = input.as_object_mut() {
         for key in ["vendor", "product"] {
             input.entry(key).or_insert(Value::from(0));
         }
     }
+}
+
+fn devices(mut listed: Value) -> Fallible<Vec<Input>> {
+    listed.as_array_mut().into_iter().flatten().for_each(filled);
     Ok(serde_json::from_value(listed)?)
+}
+
+fn decoded((kind, payload): (u32, Vec<u8>)) -> Fallible<Event> {
+    if kind != INPUT_EVENT {
+        return Event::decode((kind, payload));
+    }
+    let mut said: Value = serde_json::from_slice(&payload)?;
+    if let Some(input) = said.get_mut("input") {
+        filled(input);
+    }
+    Event::decode((kind, serde_json::to_vec(&said)?))
 }
 
 pub struct Sway {
@@ -112,17 +131,16 @@ impl Sway {
 
     pub fn events(&self, kinds: &[EventType]) -> Fallible<mpsc::Receiver<Event>> {
         let opened = socket()?;
-        let waiting = opened.try_clone()?;
-        let stream = ipc::Connection::from(opened).subscribe(kinds)?;
-        waiting.set_read_timeout(None)?;
-        drop(waiting);
+        let listening = opened.try_clone()?;
+        drop(ipc::Connection::from(opened).subscribe(kinds)?);
+        listening.set_read_timeout(None)?;
         let (sender, receiver) = mpsc::channel();
         thread::Builder::new()
             .name(String::from("sway-events"))
             .spawn(move || {
-                for event in stream {
-                    let Ok(event) = event else {
-                        break;
+                while let Ok(heard) = received(&listening) {
+                    let Ok(event) = decoded(heard) else {
+                        continue;
                     };
                     if sender.send(event).is_err() {
                         break;
