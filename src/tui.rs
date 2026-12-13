@@ -80,6 +80,7 @@ pub struct Page {
 pub struct Screen {
     terminal: Terminal<CrosstermBackend<Stdout>>,
     notice: String,
+    kept: Option<libc::termios>,
 }
 
 enum Done {
@@ -965,11 +966,15 @@ extern "C" fn ended(signal: libc::c_int) {
     }
 }
 
+fn settings() -> Option<libc::termios> {
+    let mut saved: libc::termios = unsafe { std::mem::zeroed() };
+    (unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut saved) } == 0).then_some(saved)
+}
+
 fn guarded() {
     static HOOK: Once = Once::new();
     HOOK.call_once(|| {
-        let mut saved: libc::termios = unsafe { std::mem::zeroed() };
-        if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut saved) } == 0 {
+        if let Some(saved) = settings() {
             let _ = SAVED.set(saved);
         }
         let handler = ended as extern "C" fn(libc::c_int) as libc::sighandler_t;
@@ -1137,6 +1142,7 @@ impl Screen {
         Ok(Screen {
             terminal,
             notice: String::new(),
+            kept: None,
         })
     }
 
@@ -1430,10 +1436,14 @@ impl Screen {
 
     fn suspend(&mut self) -> io::Result<()> {
         terminal::disable_raw_mode()?;
+        self.kept = settings();
         execute!(io::stdout(), LeaveAlternateScreen, cursor::Show)
     }
 
     fn resume(&mut self) -> io::Result<()> {
+        if let Some(kept) = self.kept.take() {
+            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &kept) };
+        }
         terminal::enable_raw_mode()?;
         execute!(io::stdout(), EnterAlternateScreen, cursor::Hide)?;
         self.terminal.clear()
