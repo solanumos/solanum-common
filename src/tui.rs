@@ -18,6 +18,7 @@ use ratatui::widgets::Paragraph;
 
 use crate::awk;
 use crate::events::{self, Ending, Event, Events, Kind as Said};
+use crate::privilege::{self, Root};
 use crate::status::Status;
 use crate::words::t;
 
@@ -1452,28 +1453,64 @@ impl Screen {
         status
     }
 
+    fn waiting(&mut self) -> io::Result<()> {
+        self.suspend()?;
+        println!("\n{}\n", t("Waiting for an administrator's password", &[]));
+        Ok(())
+    }
+
+    fn first(&mut self, events: &mut Events) -> io::Result<Option<Event>> {
+        let first = quiet(|| {
+            loop {
+                if let Some(event) = events.wait(TICK) {
+                    return Some(event);
+                }
+                if events.ended() {
+                    return None;
+                }
+            }
+        });
+        self.resume()?;
+        Ok(first)
+    }
+
     pub fn follow(&mut self, title: &str, mut events: Events) -> io::Result<Ending> {
+        let mut first = None;
+        if events.pkexec && !events.spoke {
+            self.waiting()?;
+            first = self.first(&mut events)?;
+        }
+        self.followed(title, events, first)
+    }
+
+    pub fn follow_root(&mut self, title: &str, root: Root) -> io::Result<Ending> {
+        if !privilege::pkexec() {
+            let events = root.run()?;
+            return self.follow(title, events);
+        }
+        self.waiting()?;
+        let mut events = match root.run() {
+            Ok(events) => events,
+            Err(error) => {
+                self.resume()?;
+                return Err(error);
+            }
+        };
+        let first = self.first(&mut events)?;
+        self.followed(title, events, first)
+    }
+
+    fn followed(
+        &mut self,
+        title: &str,
+        mut events: Events,
+        mut first: Option<Event>,
+    ) -> io::Result<Ending> {
         let mut seen = Following {
             steps: Vec::new(),
             progress: None,
             log: Vec::new(),
         };
-        let mut first = None;
-        if events.pkexec && !events.spoke {
-            self.suspend()?;
-            println!("\n{}\n", t("Waiting for an administrator's password", &[]));
-            first = quiet(|| {
-                loop {
-                    if let Some(event) = events.wait(TICK) {
-                        return Some(event);
-                    }
-                    if events.ended() {
-                        return None;
-                    }
-                }
-            });
-            self.resume()?;
-        }
         let mut stopping = false;
         loop {
             let event = match first.take() {

@@ -106,6 +106,10 @@ fn anchored(pattern: &str) -> Result<Regex, String> {
     Regex::new(&format!("^(?:{pattern})$")).map_err(|error| format!("{pattern}: {error}"))
 }
 
+pub(crate) fn pkexec() -> bool {
+    unsafe { libc::geteuid() != 0 }
+}
+
 pub fn root(helper: &str) -> Root {
     Root {
         helper: helper.to_string(),
@@ -145,7 +149,7 @@ impl Root {
                 format!("{}-helper {} isn't a helper's verb", self.helper, self.verb),
             ));
         }
-        let pkexec = unsafe { libc::geteuid() } != 0;
+        let pkexec = pkexec();
         let mut command = if pkexec {
             let mut command = Command::new(PKEXEC);
             command.arg(self.path());
