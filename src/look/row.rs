@@ -1,0 +1,408 @@
+mod arrange;
+mod choice;
+mod entry;
+mod plain;
+mod slider;
+mod toggle;
+
+use std::any::Any;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use gtk::subclass::prelude::*;
+use gtk::{gdk, glib};
+use gtk4 as gtk;
+
+use super::frame::{Page, WeakPage};
+use super::marks::{Mark, told};
+use super::{Heard, Hint, Weakly, caption, said};
+use crate::log;
+use crate::status::Status;
+use crate::words::t;
+
+type Marked = Rc<dyn Fn(bool)>;
+
+trait Control {
+    fn set(&self, value: &str) -> Option<String>;
+
+    fn hints(&self, editing: bool) -> Vec<Hint>;
+
+    fn activate(&self, _row: &Row) {}
+
+    fn key(&self, _row: &Row, _key: gdk::Key, _shift: bool) -> bool {
+        false
+    }
+
+    fn spoken(&self, value: &str) -> String {
+        value.to_string()
+    }
+
+    fn unit(&self, _unit: &str) {}
+}
+
+mod imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct Row {
+        pub(super) state: OnceCell<super::State>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for Row {
+        const NAME: &'static str = "SolanumRow";
+        type Type = super::Row;
+        type ParentType = gtk::ListBoxRow;
+    }
+
+    impl ObjectImpl for Row {
+        fn dispose(&self) {
+            if let Some(state) = self.state.get() {
+                state.changed.take();
+                state.marked.take();
+            }
+        }
+    }
+
+    impl WidgetImpl for Row {}
+    impl ListBoxRowImpl for Row {}
+}
+
+glib::wrapper! {
+    pub struct Row(ObjectSubclass<imp::Row>)
+        @extends gtk::ListBoxRow, gtk::Widget,
+        @implements gtk::Accessible, gtk::Actionable, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+struct State {
+    control: Rc<dyn Control>,
+    kind: Rc<dyn Any>,
+    name: gtk::Label,
+    whose: gtk::Label,
+    help: gtk::Label,
+    mark: Mark,
+    value: RefCell<String>,
+    changed: RefCell<Option<Heard>>,
+    words: RefCell<String>,
+    heading: RefCell<Option<Rc<str>>>,
+    page: RefCell<WeakPage>,
+    check: OnceCell<gtk::CheckButton>,
+    marked: RefCell<Option<Marked>>,
+    quiet: Cell<bool>,
+}
+
+impl Row {
+    fn build<C: Control + 'static>(
+        label: &str,
+        class: &str,
+        value: String,
+        control: C,
+        widgets: &[&gtk::Widget],
+    ) -> Row {
+        let row: Row = glib::Object::new();
+        row.add_css_class(class);
+        row.update_property(&[gtk::accessible::Property::Label(label)]);
+        let mark = Mark::new(Status::NotRun);
+        mark.widget().set_visible(false);
+        mark.widget().set_valign(gtk::Align::Center);
+        mark.widget()
+            .update_state(&[gtk::accessible::State::Hidden(true)]);
+        let (name, help) = (caption(label, "label"), caption("", "help"));
+        help.set_visible(false);
+        let whose = caption("", "word");
+        whose.set_visible(false);
+        let title = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        title.append(&name);
+        title.append(&whose);
+        let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        text.set_hexpand(true);
+        text.set_valign(gtk::Align::Center);
+        text.append(&title);
+        text.append(&help);
+        let right = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        right.add_css_class("control");
+        right.set_valign(gtk::Align::Center);
+        for widget in widgets {
+            right.append(*widget);
+        }
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+        line.append(mark.widget());
+        line.append(&text);
+        line.append(&right);
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 16);
+        column.append(&line);
+        row.set_child(Some(&column));
+        let control = Rc::new(control);
+        let state = State {
+            control: control.clone(),
+            kind: control,
+            name,
+            whose,
+            help,
+            mark,
+            value: RefCell::new(value),
+            changed: RefCell::default(),
+            words: RefCell::new(label.to_lowercase()),
+            heading: RefCell::default(),
+            page: RefCell::default(),
+            check: OnceCell::new(),
+            marked: RefCell::default(),
+            quiet: Cell::new(false),
+        };
+        let _ = row.imp().state.set(state);
+        row
+    }
+
+    fn state(&self) -> &State {
+        self.imp()
+            .state
+            .get()
+            .expect("a row is made by one of its kinds")
+    }
+
+    fn with<C: 'static>(&self, act: impl FnOnce(&C)) {
+        if let Some(control) = self.state().kind.downcast_ref::<C>() {
+            act(control);
+        }
+    }
+
+    fn labels(&self, widget: &impl IsA<gtk::Accessible>) {
+        widget.update_relation(&[gtk::accessible::Relation::LabelledBy(&[self
+            .state()
+            .name
+            .upcast_ref()])]);
+    }
+
+    fn hold(&self, popover: &impl IsA<gtk::Popover>) {
+        let weak = self.downgrade();
+        popover.connect_closed(move |_| {
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || weak.with(|row| row.back()));
+        });
+    }
+
+    fn back(&self) {
+        let focus = self.root().and_then(|root| root.focus());
+        if focus.is_none_or(|focus| focus.is_ancestor(self)) {
+            self.grab_focus();
+        }
+    }
+
+    fn below(&self, widget: &impl IsA<gtk::Widget>) {
+        if let Some(column) = self.child().and_downcast::<gtk::Box>() {
+            column.append(widget);
+        }
+    }
+
+    pub fn help(self, text: &str) -> Row {
+        let help = &self.state().help;
+        help.set_text(text);
+        help.set_visible(!text.is_empty());
+        self.describe();
+        self
+    }
+
+    pub fn whose(self, word: &str) -> Row {
+        let whose = &self.state().whose;
+        whose.set_text(word);
+        whose.set_visible(!word.is_empty());
+        self.describe();
+        self
+    }
+
+    pub fn keywords(self, words: &[&str]) -> Row {
+        let mut all = self.label().to_lowercase();
+        for word in words {
+            all.push(' ');
+            all.push_str(&word.to_lowercase());
+        }
+        self.state().words.replace(all);
+        self
+    }
+
+    pub fn unit(self, unit: &str) -> Row {
+        self.state().control.unit(unit);
+        self
+    }
+
+    pub fn on_change(self, changed: impl Fn(&str) + 'static) -> Row {
+        self.state().changed.replace(Some(Rc::new(changed)));
+        self
+    }
+
+    pub fn markable(self, marked: impl Fn(bool) + 'static) -> Row {
+        self.state().marked.replace(Some(Rc::new(marked)));
+        if self.state().check.get().is_some() {
+            return self;
+        }
+        let check = gtk::CheckButton::builder().focusable(false).build();
+        self.labels(&check);
+        let weak = self.downgrade();
+        check.connect_toggled(move |check| weak.with(|row| row.flipped(check.is_active())));
+        let line = self.child().and_then(|column| column.first_child());
+        if let Some(line) = line.and_downcast::<gtk::Box>() {
+            line.prepend(&check);
+        }
+        let _ = self.state().check.set(check);
+        self
+    }
+
+    pub fn marked(&self) -> bool {
+        self.state()
+            .check
+            .get()
+            .is_some_and(|check| check.is_active())
+    }
+
+    pub fn set_marked(&self, marked: bool) {
+        if let Some(check) = self.state().check.get() {
+            self.quietly(|| check.set_active(marked));
+        }
+    }
+
+    fn flipped(&self, marked: bool) {
+        let state = self.state();
+        if state.quiet.get() {
+            return;
+        }
+        self.say(&t(if marked { "Marked" } else { "Not marked" }, &[]));
+        let heard = state.marked.borrow().clone();
+        if let Some(heard) = heard {
+            heard(marked);
+        }
+    }
+
+    pub fn page(&self) -> Option<Page> {
+        self.state().page.borrow().upgrade()
+    }
+
+    pub fn label(&self) -> String {
+        self.state().name.text().to_string()
+    }
+
+    pub fn value(&self) -> String {
+        self.state().value.borrow().clone()
+    }
+
+    pub fn set(&self, value: &str) {
+        let stored = self.quietly(|| self.state().control.set(value));
+        match stored {
+            Some(stored) => {
+                self.state().value.replace(stored);
+            }
+            None => log::warn(format_args!(
+                "{} keeps {:?}: that isn't a value it takes",
+                self.label(),
+                self.value()
+            )),
+        }
+    }
+
+    pub fn status(&self, status: Option<Status>) {
+        let mark = &self.state().mark;
+        mark.widget().set_visible(status.is_some());
+        if let Some(status) = status {
+            mark.set(status);
+        }
+        if status == Some(Status::Fail) {
+            self.add_css_class("critical");
+        } else {
+            self.remove_css_class("critical");
+        }
+        self.describe();
+    }
+
+    fn describe(&self) {
+        let state = self.state();
+        let shown = state.mark.widget().get_visible();
+        let mut said = shown
+            .then(|| told(state.mark.status()))
+            .into_iter()
+            .collect::<Vec<_>>();
+        for label in [&state.whose, &state.help] {
+            said.extend(Some(label.text().to_string()).filter(|text| !text.is_empty()));
+        }
+        self.update_property(&[gtk::accessible::Property::Description(&said.join(". "))]);
+    }
+
+    fn quietly<R>(&self, change: impl FnOnce() -> R) -> R {
+        let quiet = &self.state().quiet;
+        let was = quiet.replace(true);
+        let result = change();
+        quiet.set(was);
+        result
+    }
+
+    fn report(&self, value: String) {
+        self.state().value.replace(value.clone());
+        self.tell(&value);
+    }
+
+    fn tell(&self, value: &str) {
+        let state = self.state();
+        if state.quiet.get() {
+            return;
+        }
+        self.say(&state.control.spoken(value));
+        let changed = state.changed.borrow().clone();
+        if let Some(changed) = changed {
+            changed(value);
+        }
+    }
+
+    fn say(&self, text: &str) {
+        self.announce(text, gtk::AccessibleAnnouncementPriority::Medium);
+    }
+
+    pub(super) fn activated(&self) {
+        self.state().control.activate(self);
+    }
+
+    pub(super) fn pressed(&self, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
+        let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
+        if self.focus_child().is_some() {
+            return false;
+        }
+        match self.state().check.get() {
+            Some(check) if key == gdk::Key::space => {
+                check.set_active(!check.is_active());
+                true
+            }
+            _ => self.state().control.key(self, key, shift),
+        }
+    }
+
+    pub(super) fn hints(&self, editing: bool) -> Vec<Hint> {
+        let marking = self.state().check.get().is_some() && !editing;
+        let own = self.state().control.hints(editing);
+        if marking {
+            [said(&[("Space", "mark")]), own].concat()
+        } else {
+            own
+        }
+    }
+
+    pub(super) fn matches(&self, words: &[String], page: &str) -> bool {
+        let all = self.state().words.borrow();
+        words
+            .iter()
+            .all(|word| all.contains(word.as_str()) || page.contains(word.as_str()))
+    }
+
+    pub(super) fn heading(&self) -> Option<Rc<str>> {
+        self.state().heading.borrow().clone()
+    }
+
+    pub(super) fn place(&self, page: WeakPage, heading: Option<Rc<str>>) {
+        self.state().page.replace(page);
+        self.state().heading.replace(heading);
+    }
+
+    pub(super) fn release(&self) {
+        let state = self.state();
+        state.changed.take();
+        state.marked.take();
+        state.page.take();
+    }
+}

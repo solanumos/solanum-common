@@ -1,0 +1,193 @@
+use gtk::prelude::*;
+use gtk::{gdk, glib};
+use gtk4 as gtk;
+
+use super::{Control, Row};
+use crate::look::{Hint, Weakly, said};
+use crate::words::t;
+
+const DAY: i32 = 24 * 60;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Time,
+    Text,
+    Password,
+}
+
+struct Field {
+    kind: Kind,
+    field: gtk::Editable,
+}
+
+fn minutes(text: &str) -> Option<i32> {
+    let (hours, minutes) = text.trim().split_once(':')?;
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    if !digits(hours) || hours.len() > 2 || minutes.len() != 2 || !digits(minutes) {
+        return None;
+    }
+    let (hours, minutes): (i32, i32) = (hours.parse().ok()?, minutes.parse().ok()?);
+    (hours < 24 && minutes < 60).then_some(hours * 60 + minutes)
+}
+
+fn clock(minutes: i32) -> String {
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
+fn quarter(text: &str, fallback: &str, direction: i32) -> String {
+    let now = minutes(text)
+        .or_else(|| minutes(fallback))
+        .unwrap_or(7 * 60);
+    let next = if direction > 0 {
+        (now / 15 + 1) * 15
+    } else {
+        ((now + 14) / 15 - 1) * 15
+    };
+    clock(next.rem_euclid(DAY))
+}
+
+impl Field {
+    fn editing(&self, row: &Row, key: gdk::Key) -> bool {
+        match key {
+            gdk::Key::Escape => {
+                self.restore(row);
+                row.grab_focus();
+            }
+            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => self.typed(row),
+            gdk::Key::Up | gdk::Key::Down if self.kind == Kind::Time => {
+                let direction = if key == gdk::Key::Up { 1 } else { -1 };
+                self.field
+                    .set_text(&quarter(&self.field.text(), &row.value(), direction));
+                self.field.set_position(-1);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn typed(&self, row: &Row) {
+        let text = self.field.text().to_string();
+        match self.kind {
+            Kind::Time => {
+                let Some(minutes) = minutes(&text) else {
+                    self.restore(row);
+                    return;
+                };
+                self.field.set_text(&clock(minutes));
+                row.report(clock(minutes));
+            }
+            Kind::Text => row.report(text),
+            Kind::Password => {
+                self.field.set_text("");
+                row.tell(&text);
+            }
+        }
+        row.grab_focus();
+    }
+
+    fn restore(&self, row: &Row) {
+        let value = row.value();
+        if self.field.text() != value {
+            self.field.set_text(&value);
+        }
+    }
+}
+
+impl Control for Field {
+    fn set(&self, value: &str) -> Option<String> {
+        let value = match self.kind {
+            Kind::Time => clock(minutes(value)?),
+            Kind::Text => value.to_string(),
+            Kind::Password => return None,
+        };
+        self.field.set_text(&value);
+        Some(value)
+    }
+
+    fn hints(&self, editing: bool) -> Vec<Hint> {
+        match (editing, self.kind) {
+            (false, _) => said(&[("Enter", "edit")]),
+            (true, Kind::Time) => said(&[
+                ("Up Down", "15 minutes"),
+                ("Enter", "save"),
+                ("Esc", "cancel"),
+            ]),
+            (true, _) => said(&[("Enter", "save"), ("Esc", "cancel")]),
+        }
+    }
+
+    fn activate(&self, _: &Row) {
+        self.field.grab_focus();
+    }
+
+    fn spoken(&self, value: &str) -> String {
+        match self.kind {
+            Kind::Password => t("Taken", &[]),
+            _ => value.to_string(),
+        }
+    }
+}
+
+impl Row {
+    fn field(label: &str, kind: Kind, value: &str, field: &impl IsA<gtk::Editable>) -> Row {
+        let field = field.upcast_ref::<gtk::Editable>();
+        field.set_text(value);
+        let class = match kind {
+            Kind::Time => "time",
+            Kind::Text => "text",
+            Kind::Password => "password",
+        };
+        let control = Field {
+            kind,
+            field: field.clone(),
+        };
+        let row = Row::build(
+            label,
+            class,
+            value.to_string(),
+            control,
+            &[field.upcast_ref()],
+        );
+        row.labels(field);
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = row.downgrade();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            let mut done = false;
+            weak.with(|row| row.with(|field: &Field| done = field.editing(&row, key)));
+            glib::Propagation::from(done)
+        });
+        field.add_controller(keys);
+        let focus = gtk::EventControllerFocus::new();
+        let weak = row.downgrade();
+        focus.connect_leave(move |_| {
+            weak.with(|row| row.with(|field: &Field| field.restore(&row)));
+        });
+        field.add_controller(focus);
+        row
+    }
+
+    pub fn time(label: &str, value: &str) -> Row {
+        let entry = gtk::Entry::builder()
+            .width_chars(5)
+            .max_width_chars(5)
+            .placeholder_text("07:00")
+            .build();
+        Row::field(label, Kind::Time, value, &entry)
+    }
+
+    pub fn text(label: &str, value: &str) -> Row {
+        let entry = gtk::Entry::builder()
+            .width_chars(12)
+            .max_width_chars(24)
+            .build();
+        Row::field(label, Kind::Text, value, &entry)
+    }
+
+    pub fn password(label: &str) -> Row {
+        let entry = gtk::PasswordEntry::builder().show_peek_icon(true).build();
+        entry.set_width_chars(12);
+        entry.set_max_width_chars(24);
+        Row::field(label, Kind::Password, "", &entry)
+    }
+}

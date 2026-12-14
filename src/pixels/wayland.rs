@@ -49,7 +49,9 @@ use smithay_client_toolkit::{
 
 use super::Canvas;
 use crate::log;
-use crate::sway::Rect;
+use crate::sway::{Rect, Sway};
+
+const NUDGE: &str = "gaps inner current plus 0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Layer {
@@ -80,6 +82,7 @@ pub struct Surface {
     exclusive: i32,
     keyboard: bool,
     input: bool,
+    pointer: bool,
 }
 
 impl Surface {
@@ -92,6 +95,7 @@ impl Surface {
             exclusive: 0,
             keyboard: false,
             input: true,
+            pointer: true,
         }
     }
 
@@ -118,6 +122,11 @@ impl Surface {
 
     pub fn click_through(mut self) -> Surface {
         self.input = false;
+        self
+    }
+
+    pub fn hide_pointer(mut self) -> Surface {
+        self.pointer = false;
         self
     }
 }
@@ -295,6 +304,7 @@ struct Shown {
     configured: bool,
     waiting: bool,
     dirty: bool,
+    pointer: bool,
 }
 
 impl Drop for Shown {
@@ -560,7 +570,7 @@ impl<P: Program> State<P> {
                 screen: screen.name.clone(),
                 index: 0,
             };
-            self.add(Kind::Lock(surface), output, place, (0, 0), scale);
+            self.add(Kind::Lock(surface), output, place, (0, 0), scale, true);
             return;
         }
         let Some(layers) = &self.layers else {
@@ -608,15 +618,23 @@ impl<P: Program> State<P> {
                 screen: screen.name.clone(),
                 index,
             };
-            made.push((layer, place, (wanted.width, wanted.height)));
+            made.push((layer, place, (wanted.width, wanted.height), wanted.pointer));
         }
-        for (layer, place, size) in made {
+        for (layer, place, size, pointer) in made {
             layer.commit();
-            self.add(Kind::Layer(layer), output, place, size, scale);
+            self.add(Kind::Layer(layer), output, place, size, scale, pointer);
         }
     }
 
-    fn add(&mut self, kind: Kind, output: &WlOutput, place: Place, wanted: (u32, u32), scale: f64) {
+    fn add(
+        &mut self,
+        kind: Kind,
+        output: &WlOutput,
+        place: Place,
+        wanted: (u32, u32),
+        scale: f64,
+        pointer: bool,
+    ) {
         let surface = kind.surface().clone();
         let viewport = self
             .viewporter
@@ -639,6 +657,7 @@ impl<P: Program> State<P> {
             configured: false,
             waiting: false,
             dirty: true,
+            pointer,
         });
     }
 
@@ -781,7 +800,11 @@ impl<P: Program> State<P> {
         }
     }
 
-    fn point(&self, pointer: &WlPointer, serial: u32) {
+    fn point(&self, pointer: &WlPointer, serial: u32, shown: bool) {
+        if !shown {
+            pointer.set_cursor(serial, None, 0, 0);
+            return;
+        }
         let shape = self
             .pointers
             .iter()
@@ -845,9 +868,19 @@ impl<P: Program> CompositorHandler for State<P> {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlSurface,
+        surface: &WlSurface,
         _: &WlOutput,
     ) {
+        let layer = self
+            .find(surface)
+            .is_some_and(|index| matches!(self.shown[index].kind, Kind::Layer(_)));
+        if layer {
+            std::thread::spawn(|| {
+                if let Ok(mut sway) = Sway::connect() {
+                    let _ = sway.run(NUDGE);
+                }
+            });
+        }
     }
 
     fn surface_leave(
@@ -1090,7 +1123,10 @@ impl<P: Program> PointerHandler for State<P> {
     ) {
         for event in events {
             if let PointerEventKind::Enter { serial } = event.kind {
-                self.point(pointer, serial);
+                let shown = self
+                    .find(&event.surface)
+                    .is_none_or(|index| self.shown[index].pointer);
+                self.point(pointer, serial, shown);
             }
             let Some(index) = self.find(&event.surface) else {
                 continue;

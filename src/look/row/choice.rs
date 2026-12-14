@@ -1,0 +1,207 @@
+use std::cell::{Cell, RefCell};
+
+use gtk::prelude::*;
+use gtk::{gdk, glib};
+use gtk4 as gtk;
+
+use super::{Control, Row};
+use crate::look::{Hint, Weakly, across, said};
+
+struct Choice {
+    menu: gtk::DropDown,
+    values: RefCell<Vec<String>>,
+    labels: RefCell<Vec<String>>,
+    blank: Cell<bool>,
+}
+
+impl Choice {
+    fn skip(&self) -> usize {
+        usize::from(self.blank.get())
+    }
+
+    fn at(&self, value: &str) -> Option<u32> {
+        let skip = self.skip();
+        let values = self.values.borrow();
+        let at = values.iter().skip(skip).position(|each| each == value)?;
+        u32::try_from(at + skip).ok()
+    }
+
+    fn picked(&self) -> bool {
+        !self.blank.get() || self.menu.selected() != 0
+    }
+
+    fn fill(&self, choices: &[(&str, &str)], value: Option<&str>) -> bool {
+        let kept = value.is_some_and(|value| choices.iter().any(|(each, _)| *each == value));
+        let all: Vec<(&str, &str)> = (!kept)
+            .then_some(("", ""))
+            .into_iter()
+            .chain(choices.iter().copied())
+            .collect();
+        let labels: Vec<&str> = all.iter().map(|(_, label)| *label).collect();
+        self.values
+            .replace(all.iter().map(|(value, _)| value.to_string()).collect());
+        self.labels
+            .replace(labels.iter().map(|label| label.to_string()).collect());
+        self.blank.set(!kept);
+        self.menu.set_model(Some(&gtk::StringList::new(&labels)));
+        let at = value.filter(|_| kept).and_then(|value| self.at(value));
+        self.menu.set_selected(at.unwrap_or(0));
+        kept
+    }
+
+    fn unblank(&self, value: &str) {
+        let real: Vec<(String, String)> = {
+            let values = self.values.borrow();
+            let labels = self.labels.borrow();
+            let pairs = values.iter().cloned().zip(labels.iter().cloned());
+            pairs.skip(self.skip()).collect()
+        };
+        let pairs: Vec<(&str, &str)> = real
+            .iter()
+            .map(|(value, label)| (value.as_str(), label.as_str()))
+            .collect();
+        self.fill(&pairs, Some(value));
+    }
+}
+
+impl Control for Choice {
+    fn set(&self, value: &str) -> Option<String> {
+        let at = self.at(value)?;
+        if self.blank.get() {
+            self.unblank(value);
+        } else {
+            self.menu.set_selected(at);
+        }
+        Some(value.to_string())
+    }
+
+    fn hints(&self, _: bool) -> Vec<Hint> {
+        said(&[("Left Right", "change"), ("Enter", "choose")])
+    }
+
+    fn activate(&self, _: &Row) {
+        self.menu.activate();
+    }
+
+    fn key(&self, _: &Row, key: gdk::Key, _: bool) -> bool {
+        let skip = i64::from(self.blank.get());
+        let count = i64::try_from(self.values.borrow().len())
+            .ok()
+            .map(|count| count - skip)
+            .filter(|count| *count > 0);
+        let (Some(direction), Some(count)) = (across(key), count) else {
+            return false;
+        };
+        let at = i64::from(self.menu.selected()) - skip;
+        let next = if (0..count).contains(&at) {
+            (at + i64::from(direction)).rem_euclid(count)
+        } else if direction > 0 {
+            0
+        } else {
+            count - 1
+        };
+        self.menu.set_selected((next + skip) as u32);
+        true
+    }
+
+    fn spoken(&self, value: &str) -> String {
+        self.at(value)
+            .and_then(|at| self.labels.borrow().get(at as usize).cloned())
+            .unwrap_or_default()
+    }
+}
+
+impl Row {
+    pub fn choice(label: &str, choices: &[(&str, &str)], value: &str) -> Row {
+        let menu = gtk::DropDown::from_strings(&[]);
+        let choice = Choice {
+            menu: menu.clone(),
+            values: RefCell::default(),
+            labels: RefCell::default(),
+            blank: Cell::new(false),
+        };
+        let value = if choice.fill(choices, Some(value)) {
+            value
+        } else {
+            ""
+        };
+        let row = Row::build(
+            label,
+            "choice",
+            value.to_string(),
+            choice,
+            &[menu.upcast_ref()],
+        );
+        row.labels(&menu);
+        let weak = row.downgrade();
+        menu.connect_selected_notify(move |menu| {
+            weak.with(|row| {
+                if row.state().quiet.get() {
+                    return;
+                }
+                let (mut value, mut picked) = (None, true);
+                row.with::<Choice>(|choice| {
+                    picked = choice.picked();
+                    value = choice
+                        .values
+                        .borrow()
+                        .get(menu.selected() as usize)
+                        .cloned();
+                });
+                match value {
+                    Some(_) if !picked => row.unpick(),
+                    Some(value) => {
+                        row.report(value);
+                        row.settle();
+                    }
+                    None => {}
+                }
+            })
+        });
+        let popover = std::iter::successors(menu.first_child(), |child| child.next_sibling())
+            .find_map(|child| child.downcast::<gtk::Popover>().ok());
+        if let Some(popover) = popover {
+            row.hold(&popover);
+        }
+        row
+    }
+
+    pub fn choices(&self, choices: &[(&str, &str)]) -> bool {
+        let value = self.value();
+        let mut kept = true;
+        self.with::<Choice>(|choice| {
+            let picked = choice.picked().then_some(value.as_str());
+            kept = self.quietly(|| choice.fill(choices, picked));
+            let left = if kept { value.clone() } else { String::new() };
+            self.state().value.replace(left);
+        });
+        kept
+    }
+
+    fn unpick(&self) {
+        let value = self.value();
+        self.with::<Choice>(|choice| {
+            let at = choice.at(&value).unwrap_or(0);
+            self.quietly(|| choice.menu.set_selected(at));
+        });
+    }
+
+    fn settle(&self) {
+        let mut blank = false;
+        self.with::<Choice>(|choice| blank = choice.blank.get());
+        if !blank {
+            return;
+        }
+        let weak = self.downgrade();
+        glib::idle_add_local_once(move || {
+            weak.with(|row| {
+                let value = row.value();
+                row.with::<Choice>(|choice| {
+                    if choice.blank.get() && choice.picked() {
+                        row.quietly(|| choice.unblank(&value));
+                    }
+                })
+            })
+        });
+    }
+}
