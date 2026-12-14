@@ -264,6 +264,10 @@ pub trait Program: 'static {
         Act::NONE
     }
 
+    fn focus(&mut self, _place: &Place, _focused: bool) -> Act {
+        Act::NONE
+    }
+
     fn tick(&mut self) -> Act {
         Act::NONE
     }
@@ -508,6 +512,14 @@ impl<P: Program> State<P> {
         self.shown
             .iter()
             .position(|shown| shown.kind.surface() == surface)
+    }
+
+    fn focused(&mut self, surface: &WlSurface, focused: bool) {
+        if let Some(index) = self.find(surface) {
+            let place = self.shown[index].place.clone();
+            let act = self.program.focus(&place, focused);
+            self.act(act);
+        }
     }
 
     fn screen(&self, output: &WlOutput) -> Option<(Screen, f64)> {
@@ -1027,11 +1039,12 @@ impl<P: Program> KeyboardHandler for State<P> {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &WlKeyboard,
-        _: &WlSurface,
+        surface: &WlSurface,
         _: u32,
         _: &[u32],
         _: &[Keysym],
     ) {
+        self.focused(surface, true);
     }
 
     fn leave(
@@ -1039,10 +1052,11 @@ impl<P: Program> KeyboardHandler for State<P> {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &WlKeyboard,
-        _: &WlSurface,
+        surface: &WlSurface,
         _: u32,
     ) {
         self.stop_repeat();
+        self.focused(surface, false);
     }
 
     fn press_key(

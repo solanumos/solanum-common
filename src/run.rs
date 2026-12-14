@@ -1,4 +1,5 @@
 use std::ffi::{CString, OsStr, OsString};
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -33,6 +34,53 @@ pub struct Output {
     pub stderr: Vec<u8>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Ended {
+    pub(crate) code: Option<i32>,
+    pub(crate) signal: Option<i32>,
+    pub(crate) timed_out: bool,
+    pub(crate) stopped: bool,
+    pub(crate) cut_short: bool,
+}
+
+pub(crate) trait Watcher {
+    fn heard(&mut self, pipe: usize, data: &[u8]) -> bool;
+
+    fn full(&mut self) -> bool {
+        false
+    }
+
+    fn stopped(&mut self) -> bool {
+        false
+    }
+
+    fn ask(&mut self) -> Option<Duration> {
+        None
+    }
+
+    fn held(&self) -> bool {
+        false
+    }
+}
+
+struct Kept {
+    most: usize,
+    data: [Vec<u8>; 2],
+}
+
+impl Watcher for Kept {
+    fn heard(&mut self, pipe: usize, data: &[u8]) -> bool {
+        let kept = &mut self.data[pipe.min(1)];
+        let room = self.most.saturating_add(1).saturating_sub(kept.len());
+        kept.extend_from_slice(&data[..data.len().min(room)]);
+        if kept.len() > self.most {
+            kept.truncate(self.most);
+            return true;
+        }
+        false
+    }
+}
+
 impl Output {
     pub fn ok(&self) -> bool {
         self.code == Some(0) && !self.timed_out && !self.cut_short
@@ -47,7 +95,7 @@ impl Output {
     }
 }
 
-fn nonblocking(fd: RawFd) -> io::Result<()> {
+pub(crate) fn nonblocking(fd: RawFd) -> io::Result<()> {
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
         return Err(io::Error::last_os_error());
@@ -72,8 +120,8 @@ fn exited(pid: libc::pid_t) -> bool {
     found != 0
 }
 
-fn group(pid: libc::pid_t, signal: libc::c_int) -> bool {
-    let sent = unsafe { libc::kill(-pid, signal) } == 0;
+fn signal(target: libc::pid_t, signal: libc::c_int) -> bool {
+    let sent = unsafe { libc::kill(target, signal) } == 0;
     sent || io::Error::last_os_error().raw_os_error() != Some(libc::EPERM)
 }
 
@@ -86,28 +134,29 @@ fn reap(mut child: Child) -> io::Result<()> {
     Ok(())
 }
 
-fn take<R: Read>(pipe: &mut Option<R>, data: &mut Vec<u8>, most: usize) -> bool {
-    let mut buffer = vec![0u8; CHUNK];
+fn drain(
+    pipe: &mut Option<File>,
+    which: usize,
+    watcher: &mut dyn Watcher,
+    chunk: &mut [u8],
+) -> bool {
+    let mut over = false;
     while let Some(reader) = pipe {
-        match reader.read(&mut buffer) {
+        if watcher.full() {
+            break;
+        }
+        match reader.read(chunk) {
             Ok(0) => *pipe = None,
-            Ok(count) => {
-                let room = most.saturating_add(1).saturating_sub(data.len());
-                data.extend_from_slice(&buffer[..count.min(room)]);
-            }
+            Ok(count) => over |= watcher.heard(which, &chunk[..count]),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
             Err(_) => *pipe = None,
         }
     }
-    if data.len() > most {
-        data.truncate(most);
-        return true;
-    }
-    false
+    over
 }
 
-fn wait(fds: &[(RawFd, libc::c_short)], timeout: Option<Duration>) {
+fn wait(fds: &[(RawFd, libc::c_short)], timeout: Duration) {
     let mut polled: Vec<libc::pollfd> = fds
         .iter()
         .map(|&(fd, events)| libc::pollfd {
@@ -116,12 +165,14 @@ fn wait(fds: &[(RawFd, libc::c_short)], timeout: Option<Duration>) {
             revents: 0,
         })
         .collect();
-    let millis = timeout.map_or(-1, |timeout| {
-        timeout.as_micros().div_ceil(1000).min(i32::MAX as u128) as libc::c_int
-    });
+    let millis = timeout.as_micros().div_ceil(1000).min(i32::MAX as u128) as libc::c_int;
     unsafe {
         libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, millis);
     }
+}
+
+fn file(fd: impl Into<OwnedFd>) -> File {
+    File::from(fd.into())
 }
 
 impl Limit {
@@ -133,7 +184,7 @@ impl Limit {
         Limit::of(Duration::from_millis(millis))
     }
 
-    fn of(time: Duration) -> Limit {
+    pub(crate) fn of(time: Duration) -> Limit {
         Limit {
             time,
             most: MOST,
@@ -162,7 +213,7 @@ impl Limit {
         self.env("LC_ALL", "C.UTF-8").env("LANGUAGE", "")
     }
 
-    pub fn capture<S: AsRef<OsStr>>(&self, program: &str, args: &[S]) -> io::Result<Output> {
+    pub(crate) fn command<S: AsRef<OsStr>>(&self, program: &str, args: &[S]) -> Command {
         let mut command = Command::new(program);
         command
             .args(args)
@@ -177,100 +228,151 @@ impl Limit {
         for (key, value) in &self.env {
             command.env(key, value);
         }
-        let mut child = command.spawn()?;
-        match self.watch(&mut child) {
-            Ok((output, false)) => Ok(output),
-            Ok((output, true)) => {
+        command
+    }
+
+    pub fn capture<S: AsRef<OsStr>>(&self, program: &str, args: &[S]) -> io::Result<Output> {
+        let child = self.command(program, args).spawn()?;
+        let mut kept = Kept {
+            most: self.most,
+            data: [Vec::new(), Vec::new()],
+        };
+        let ended = self.follow(child, None, &mut kept)?;
+        let [stdout, stderr] = kept.data;
+        Ok(Output {
+            code: ended.code,
+            signal: ended.signal,
+            timed_out: ended.timed_out,
+            cut_short: ended.cut_short,
+            stdout,
+            stderr,
+        })
+    }
+
+    pub(crate) fn follow(
+        &self,
+        mut child: Child,
+        extra: Option<OwnedFd>,
+        watcher: &mut dyn Watcher,
+    ) -> io::Result<Ended> {
+        let pid = child.id() as libc::pid_t;
+        let target = if unsafe { libc::getpgid(pid) } == pid {
+            -pid
+        } else {
+            pid
+        };
+        match self.watch(&mut child, target, extra, watcher) {
+            Ok((ended, false)) => Ok(ended),
+            Ok((ended, true)) => {
                 let _ = reap(child);
-                Ok(output)
+                Ok(ended)
             }
             Err(error) => {
-                group(child.id() as libc::pid_t, libc::SIGKILL);
+                signal(target, libc::SIGKILL);
                 let _ = reap(child);
                 Err(error)
             }
         }
     }
 
-    fn watch(&self, child: &mut Child) -> io::Result<(Output, bool)> {
+    fn watch(
+        &self,
+        child: &mut Child,
+        target: libc::pid_t,
+        extra: Option<OwnedFd>,
+        watcher: &mut dyn Watcher,
+    ) -> io::Result<(Ended, bool)> {
         let pid = child.id() as libc::pid_t;
-        let mut stdout = child.stdout.take();
-        let mut stderr = child.stderr.take();
-        let mut stdin = child.stdin.take();
-        let fds = [
-            stdout.as_ref().map(AsRawFd::as_raw_fd),
-            stderr.as_ref().map(AsRawFd::as_raw_fd),
-            stdin.as_ref().map(AsRawFd::as_raw_fd),
+        let mut pipes = [
+            child.stdout.take().map(file),
+            child.stderr.take().map(file),
+            extra.map(file),
         ];
-        for fd in fds.into_iter().flatten() {
-            nonblocking(fd)?;
+        let mut stdin = child.stdin.take().map(file);
+        for pipe in pipes.iter().flatten().chain(stdin.iter()) {
+            nonblocking(pipe.as_raw_fd())?;
         }
         let waiter = pidfd(pid);
         let input = self.input.as_deref().unwrap_or_default();
         let mut fed = 0;
-        let mut output = Output::default();
+        let mut chunk = vec![0u8; CHUNK];
+        let mut ended = Ended::default();
         let deadline = Instant::now().checked_add(self.time);
-        let mut ended: Option<Instant> = None;
+        let mut asked: Option<(Instant, Duration)> = None;
+        let mut termed: Option<Instant> = None;
         let mut killed: Option<Instant> = None;
         let mut gone: Option<Instant> = None;
-        let mut stuck = false;
         loop {
             if gone.is_none() && exited(pid) {
                 gone = Some(Instant::now());
                 stdin = None;
             }
             let now = Instant::now();
-            let until = match (gone, ended) {
-                (Some(_), _) if stdout.is_none() && stderr.is_none() => break,
-                (Some(at), Some(term)) => {
-                    let last = (at + DRAIN).max(term + GRACE);
-                    if now >= last {
-                        break;
+            let full = watcher.full();
+            if gone.is_none() && asked.is_none() && termed.is_none() {
+                let late = deadline.is_some_and(|deadline| now >= deadline);
+                let stop = watcher.stopped();
+                if (late || stop) && !watcher.held() {
+                    ended.timed_out = late;
+                    ended.stopped = !late;
+                    match watcher.ask() {
+                        Some(grace) => asked = Some((now, grace)),
+                        None if signal(target, libc::SIGTERM) => termed = Some(now),
+                        None => return Ok((ended, true)),
                     }
-                    Some(last)
                 }
-                (Some(at), None) if now >= at + DRAIN => {
-                    group(pid, libc::SIGTERM);
-                    ended = Some(now);
-                    Some(now + GRACE)
+            }
+            let until = if let Some(at) = gone {
+                if pipes.iter().all(Option::is_none) {
+                    break;
                 }
-                (Some(at), None) => Some(at + DRAIN),
-                (None, None) if deadline.is_some_and(|deadline| now >= deadline) => {
-                    output.timed_out = true;
-                    ended = Some(now);
-                    if !group(pid, libc::SIGTERM) {
-                        stuck = true;
-                        break;
+                match termed {
+                    _ if full => None,
+                    None if now >= at + DRAIN => {
+                        signal(target, libc::SIGTERM);
+                        termed = Some(now);
+                        Some(now + GRACE)
                     }
-                    Some(now + GRACE)
-                }
-                (None, None) => deadline,
-                (None, Some(at)) => match killed {
-                    None if now >= at + GRACE => {
-                        if !group(pid, libc::SIGKILL) {
-                            stuck = true;
+                    None => Some(at + DRAIN),
+                    Some(term) => {
+                        let last = (at + DRAIN).max(term + GRACE);
+                        if now >= last {
                             break;
                         }
-                        killed = Some(now);
-                        Some(now + LATE)
+                        Some(last)
                     }
-                    None => Some(at + GRACE),
-                    Some(kill) if now >= kill + LATE => {
-                        stuck = true;
-                        break;
-                    }
-                    Some(kill) => Some(kill + LATE),
-                },
+                }
+            } else if let Some(at) = killed {
+                if now >= at + LATE {
+                    return Ok((ended, true));
+                }
+                Some(at + LATE)
+            } else if let Some(at) = termed {
+                if now < at + GRACE {
+                    Some(at + GRACE)
+                } else if signal(target, libc::SIGKILL) {
+                    killed = Some(now);
+                    Some(now + LATE)
+                } else {
+                    return Ok((ended, true));
+                }
+            } else if let Some((at, grace)) = asked {
+                if now < at + grace {
+                    Some(at + grace)
+                } else if signal(target, libc::SIGTERM) {
+                    termed = Some(now);
+                    Some(now + GRACE)
+                } else {
+                    return Ok((ended, true));
+                }
+            } else {
+                deadline
             };
             let mut watched: Vec<(RawFd, libc::c_short)> = Vec::new();
-            for pipe in [
-                stdout.as_ref().map(AsRawFd::as_raw_fd),
-                stderr.as_ref().map(AsRawFd::as_raw_fd),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                watched.push((pipe, libc::POLLIN));
+            if !full {
+                for pipe in pipes.iter().flatten() {
+                    watched.push((pipe.as_raw_fd(), libc::POLLIN));
+                }
             }
             if let Some(pipe) = &stdin {
                 watched.push((pipe.as_raw_fd(), libc::POLLOUT));
@@ -278,18 +380,19 @@ impl Limit {
             if let (Some(fd), None) = (&waiter, gone) {
                 watched.push((fd.as_raw_fd(), libc::POLLIN));
             }
-            let mut timeout = until.map(|until| until.saturating_duration_since(now));
-            if waiter.is_none() {
-                timeout = Some(timeout.map_or(TICK, |timeout| timeout.min(TICK)));
-            }
+            let timeout = until
+                .filter(|until| *until > now)
+                .map_or(TICK, |until| (until - now).min(TICK));
             wait(&watched, timeout);
-            let over = take(&mut stdout, &mut output.stdout, self.most);
-            let over = take(&mut stderr, &mut output.stderr, self.most) || over;
+            let mut over = false;
+            for (which, pipe) in pipes.iter_mut().enumerate() {
+                over |= drain(pipe, which, watcher, &mut chunk);
+            }
             if over {
-                output.cut_short = true;
-                if gone.is_none() && ended.is_none() {
-                    group(pid, libc::SIGTERM);
-                    ended = Some(Instant::now());
+                ended.cut_short = true;
+                if gone.is_none() && termed.is_none() {
+                    signal(target, libc::SIGTERM);
+                    termed = Some(Instant::now());
                 }
             }
             while let Some(pipe) = &mut stdin {
@@ -306,24 +409,20 @@ impl Limit {
                 }
             }
         }
-        if stuck {
-            return Ok((output, true));
-        }
-        if ended.is_some() {
-            group(pid, libc::SIGKILL);
+        if termed.is_some() {
+            signal(target, libc::SIGKILL);
         }
         match child.wait() {
             Ok(status) => {
-                output.code = status.code();
-                output.signal = status.signal();
+                ended.code = status.code();
+                ended.signal = status.signal();
             }
             Err(error) if error.raw_os_error() == Some(libc::ECHILD) => {}
             Err(error) => return Err(error),
         }
-        Ok((output, false))
+        Ok((ended, false))
     }
 }
-
 fn runnable(file: &Path) -> bool {
     let Ok(name) = CString::new(file.as_os_str().as_bytes()) else {
         return false;

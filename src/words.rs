@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fmt::Display;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -6,6 +7,16 @@ use std::sync::OnceLock;
 use crate::{fs, log, paths};
 
 const MOST: u64 = 1 << 20;
+
+static PACKAGE: OnceLock<String> = OnceLock::new();
+
+pub fn start(package: &str) {
+    if PACKAGE.set(package.to_string()).is_err() {
+        log::warn(format_args!(
+            "words::start({package:?}) is left out: it comes once, before the first t"
+        ));
+    }
+}
 
 fn bare(value: &str) -> &str {
     let value = value.split(':').next().unwrap_or("");
@@ -141,6 +152,7 @@ fn read(path: &Path, table: &mut HashMap<String, String>) {
 fn catalogue() -> &'static HashMap<String, String> {
     static TABLE: OnceLock<HashMap<String, String>> = OnceLock::new();
     TABLE.get_or_init(|| {
+        let first = PACKAGE.get_or_init(String::new);
         let mut table = HashMap::new();
         let names = languages();
         if names.is_empty() {
@@ -153,12 +165,21 @@ fn catalogue() -> &'static HashMap<String, String> {
             .map(|entry| entry.path().join("words"))
             .collect();
         packages.sort();
-        for name in names {
-            for words in &packages {
-                let path = words.join(format!("{name}.tsv"));
-                if path.is_file() {
-                    read(&path, &mut table);
-                }
+        let mut order = Vec::new();
+        if let Some(at) = packages
+            .iter()
+            .position(|words| words.parent().and_then(Path::file_name) == Some(OsStr::new(first)))
+        {
+            let own = packages.remove(at);
+            order.extend(names.iter().map(|name| (own.clone(), name)));
+        }
+        for name in &names {
+            order.extend(packages.iter().map(|words| (words.clone(), name)));
+        }
+        for (words, name) in order {
+            let path = words.join(format!("{name}.tsv"));
+            if path.is_file() {
+                read(&path, &mut table);
             }
         }
         table
