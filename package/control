@@ -1,0 +1,9 @@
+Package: solanum-common
+Architecture: all
+Maintainer: Ahmadlolbit <ahmadyassin714@gmail.com>
+Section: x11
+Priority: optional
+Homepage: https://github.com/solanumos/solanum-common
+Description: The current theme as one file, for Solanum's own programs
+ The template of theme.toml: every value of the theme, filled with the
+ rest when the theme changes, so a program reads the theme from one file.
