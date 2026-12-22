@@ -4,6 +4,7 @@ mod entry;
 mod line;
 mod plain;
 mod slider;
+mod title;
 mod toggle;
 
 use std::any::Any;
@@ -525,6 +526,9 @@ impl Row {
         state.help.set_max_width_chars(1);
         state.help.set_halign(gtk::Align::Fill);
         let title = state.name.parent();
+        if let Some(title) = &title {
+            title.set_layout_manager(Some(glib::Object::new::<title::Title>()));
+        }
         if let Some(text) = title.and_then(|title| title.parent()) {
             text.add_css_class("text");
             state.control.slim(self, &text);
