@@ -18,8 +18,10 @@ use ratatui::widgets::Paragraph;
 
 use crate::awk;
 use crate::events::{self, Ending, Event, Events, Kind as Said};
+use crate::print::{bar, squares};
 use crate::privilege::{self, Root};
 use crate::status::Status;
+use crate::text::{cut, pad, wide, wrapped};
 use crate::words::t;
 
 const LABEL: usize = 34;
@@ -30,7 +32,6 @@ const JUMP: usize = 10;
 const TICK: Duration = Duration::from_millis(100);
 const LINES: usize = 3;
 const DAY: i32 = 24 * 60;
-const BAR: u64 = 24;
 const KEPT: usize = 5000;
 const LEAVE: &[u8] = b"\x1b[?1049l\x1b[?25h";
 
@@ -103,10 +104,6 @@ enum Done {
     Add,
 }
 
-fn console() -> bool {
-    env::var("TERM").is_ok_and(|term| term == "linux")
-}
-
 pub fn usable() -> bool {
     io::stdin().is_terminal()
         && io::stdout().is_terminal()
@@ -114,40 +111,6 @@ pub fn usable() -> bool {
 }
 
 impl Status {
-    pub fn square(self) -> &'static str {
-        match (self, console()) {
-            (Status::Pass, false) => "■",
-            (Status::Fail, false) => "▨",
-            (Status::Warn, false) => "▧",
-            (Status::Running, false) => "▩",
-            (Status::NotRun, false) => "□",
-            (Status::Pass, true) => "█",
-            (Status::Fail, true) => "▓",
-            (Status::Warn | Status::Running, true) => "▒",
-            (Status::NotRun, true) => "░",
-        }
-    }
-
-    pub fn caps(self) -> String {
-        match self {
-            Status::Pass => t("Pass", &[]).to_uppercase(),
-            Status::Fail => t("Fail", &[]).to_uppercase(),
-            Status::Warn => t("Warn", &[]).to_uppercase(),
-            Status::Running => String::from("..."),
-            Status::NotRun => String::from("--"),
-        }
-    }
-
-    pub fn from_caps(word: &str) -> Option<Status> {
-        match word {
-            "PASS" => Some(Status::Pass),
-            "FAIL" => Some(Status::Fail),
-            "WARN" => Some(Status::Warn),
-            "SKIP" | "--" => Some(Status::NotRun),
-            _ => None,
-        }
-    }
-
     fn tag(self) -> String {
         let word = self.caps();
         let pad = 5usize.saturating_sub(word.chars().count());
@@ -243,41 +206,6 @@ fn named<'a>(pairs: &'a [(String, String)], value: &'a str) -> &'a str {
         .map_or(value, |(_, label)| label.as_str())
 }
 
-fn wide(text: &str) -> usize {
-    if text.is_ascii() {
-        text.len()
-    } else {
-        Span::raw(text).width()
-    }
-}
-
-fn pad(text: &str, room: usize) -> String {
-    format!("{text}{}", " ".repeat(room.saturating_sub(wide(text))))
-}
-
-fn fitting(text: &str, room: usize) -> usize {
-    let mut used = 0;
-    let past = text.char_indices().find(|(_, letter)| {
-        used += wide(letter.encode_utf8(&mut [0; 4]));
-        used > room
-    });
-    past.map_or(text.len(), |(at, _)| at)
-}
-
-fn cut(text: &str, room: usize) -> String {
-    if wide(text) <= room {
-        return text.to_string();
-    }
-    let room = room.saturating_sub(1);
-    let (kept, rest) = text.split_at(fitting(text, room));
-    let whole = rest.starts_with(' ');
-    let end = kept
-        .rfind(' ')
-        .filter(|at| !whole && wide(&kept[..*at]) * 3 >= room * 2)
-        .unwrap_or(kept.len());
-    format!("{}…", kept[..end].trim_end())
-}
-
 fn columns(label: &str, value: &str, room: usize, last: bool) -> String {
     let left = room.saturating_sub(wide(value) + 1);
     let left = match last {
@@ -286,39 +214,6 @@ fn columns(label: &str, value: &str, room: usize, last: bool) -> String {
     };
     let (label, value) = (cut(label, left), cut(value, room.saturating_sub(left + 1)));
     format!("{} {value}", pad(&label, left))
-}
-
-fn lit() -> (&'static str, &'static str) {
-    if console() {
-        ("█", "░")
-    } else {
-        ("■", "□")
-    }
-}
-
-fn wrapped(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
-    let mut lines = Vec::new();
-    for raw in text.split('\n') {
-        let mut line = String::new();
-        for word in raw.split(' ') {
-            let room = wide(&line);
-            if room > 0 && room + 1 + wide(word) > width {
-                lines.push(std::mem::take(&mut line));
-            }
-            if !line.is_empty() {
-                line.push(' ');
-            }
-            line.push_str(word);
-            while wide(&line) > width {
-                let first = line.chars().next().map_or(1, char::len_utf8);
-                let rest = line.split_off(fitting(&line, width).max(first));
-                lines.push(std::mem::replace(&mut line, rest));
-            }
-        }
-        lines.push(line);
-    }
-    lines
 }
 
 fn dim(text: impl Into<String>) -> Span<'static> {
@@ -331,25 +226,6 @@ fn bold(text: impl Into<String>) -> Span<'static> {
 
 fn inverted(text: impl Into<String>) -> Span<'static> {
     Span::styled(text.into(), Style::new().add_modifier(Modifier::REVERSED))
-}
-
-fn bar(done: u64, total: u64) -> String {
-    let filled = if total == 0 {
-        0
-    } else {
-        done.min(total) * BAR / total
-    };
-    let (full, empty) = lit();
-    let percent = if total == 0 {
-        0
-    } else {
-        done.min(total) * 100 / total
-    };
-    format!(
-        "{}{} {percent:>3}%",
-        full.repeat(filled as usize),
-        empty.repeat((BAR - filled) as usize)
-    )
 }
 
 fn hints(pairs: &[String], width: usize) -> Line<'static> {
@@ -471,8 +347,8 @@ impl Row {
 
     fn shown(&self) -> String {
         match &self.kind {
-            Kind::Toggle if self.value == "yes" => format!("{} {}", lit().0, t("On", &[])),
-            Kind::Toggle => format!("{} {}", lit().1, t("Off", &[])),
+            Kind::Toggle if self.value == "yes" => format!("{} {}", squares().0, t("On", &[])),
+            Kind::Toggle => format!("{} {}", squares().1, t("Off", &[])),
             Kind::Choice(choices) => format!("‹ {} ›", named(choices, &self.value)),
             Kind::Slider { min, max, .. } => {
                 let reading = awk::text(awk::value(&self.value));
@@ -485,7 +361,7 @@ impl Row {
                 let filled = ((awk::value(&self.value) - min) / span * 10.0)
                     .round()
                     .clamp(0.0, 10.0);
-                let (full, empty) = lit();
+                let (full, empty) = squares();
                 format!(
                     "{}{} {reading}",
                     full.repeat(filled as usize),

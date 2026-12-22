@@ -12,10 +12,12 @@ pub mod look;
 pub mod paths;
 #[cfg(feature = "pixels")]
 pub mod pixels;
+pub mod print;
 pub mod privilege;
 pub mod run;
 pub mod status;
 pub mod sway;
+mod text;
 pub mod theme;
 #[cfg(feature = "tui")]
 pub mod tui;
