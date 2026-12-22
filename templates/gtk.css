@@ -123,6 +123,11 @@ button.main {
   color: var(--paper);
 }
 
+button.main:hover {
+  background-color: var(--paper);
+  color: var(--ink);
+}
+
 button:active,
 button:checked {
   background-color: var(--ink);
@@ -131,17 +136,18 @@ button:checked {
   transform: translate(4px, 4px);
 }
 
-button:focus-visible {
+button:focus-visible,
+window.dialog button:focus {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
   box-shadow: none;
 }
 
 button:disabled {
-  border-color: {{ dim }};
+  border-color: {{ line }};
   background-color: var(--paper);
   color: var(--soft);
-  box-shadow: 4px 4px 0 0 {{ dim }};
+  box-shadow: none;
 }
 
 entry,
@@ -211,7 +217,7 @@ spinbutton > button:active {
 spinbutton > button:disabled {
   border: none;
   background-color: transparent;
-  color: {{ dim }};
+  color: {{ fg-2 }};
   box-shadow: none;
 }
 
@@ -241,22 +247,47 @@ switch:checked > slider {
   background-color: var(--paper);
 }
 
+switch:hover:not(:checked) {
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+
+switch:hover:not(:checked) > slider {
+  background-color: var(--ink);
+}
+
+switch:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+switch:disabled {
+  background-color: transparent;
+  box-shadow: inset 0 0 0 1px {{ line }};
+}
+
+switch:disabled > slider {
+  background-color: {{ line }};
+}
+
 checkbutton {
   border-spacing: 8px;
 }
 
 checkbutton > check,
 checkbutton > radio {
-  min-width: 12px;
-  min-height: 12px;
+  min-width: 10px;
+  min-height: 10px;
+  padding: 2px;
+  border: 1px solid var(--soft);
+  background-clip: content-box;
   -gtk-icon-source: none;
-  box-shadow: inset 0 0 0 1px var(--soft);
+  -gtk-icon-size: 10px;
 }
 
 checkbutton > check:checked,
 checkbutton > radio:checked {
+  border-color: var(--ink);
   background-color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--ink), inset 0 0 0 3px var(--paper);
 }
 
 checkbutton:focus-visible > check,
@@ -271,7 +302,7 @@ checkbutton:disabled {
 
 checkbutton:disabled > check,
 checkbutton:disabled > radio {
-  box-shadow: inset 0 0 0 1px {{ dim }};
+  border-color: {{ dim }};
 }
 
 scale {
@@ -300,6 +331,20 @@ scale > trough > slider {
   min-height: 12px;
   margin: -4px 0;
   background-color: var(--ink);
+}
+
+scale:focus-visible > trough > slider {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+scale:disabled > trough {
+  box-shadow: inset 0 0 0 1px {{ line }};
+}
+
+scale:disabled > trough > highlight,
+scale:disabled > trough > slider {
+  background-color: {{ line }};
 }
 
 progressbar > trough,
@@ -575,6 +620,7 @@ list.rows > row:focus-within button.cursor,
 list.rows > row:focus-within menubutton.cursor > button {
   background-color: var(--ink);
   color: var(--paper);
+  box-shadow: none;
 }
 
 box.sidebar {
