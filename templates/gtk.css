@@ -9,6 +9,7 @@ window {
   --raise: {{ raise }};
   --line: {{ line }};
   --dim: {{ dim }};
+  --accent: {{ accent }};
   --ink: {{ fg }};
   --paper: {{ bg }};
   --soft: {{ fg-2 }};
@@ -658,22 +659,41 @@ box.content > entry {
   margin: 16px;
 }
 
+box.sidebar > label.help {
+  margin: 0 16px 16px;
+}
+
 list.pages > row {
-  padding: 8px 16px;
+  min-height: 32px;
+  padding: 0 16px;
+}
+
+list.pages > row:hover {
+  background-color: {{ dim }};
 }
 
 list.pages > row:selected {
+  background-color: {{ dim }};
+  box-shadow: inset 4px 0 0 0 {{ accent }};
+}
+
+list.pages:focus-within > row:selected {
   background-color: {{ accent }};
   color: {{ bg }};
+  box-shadow: none;
 }
 
-list.pages > row:focus-visible {
+list.pages > row:focus-visible:not(:selected) {
   outline: 2px solid {{ fg }};
-  outline-offset: -4px;
+  outline-offset: -2px;
 }
 
-list.pages > row:selected:focus-visible {
-  outline-color: {{ bg }};
+button.current {
+  margin: 0 16px 16px;
+}
+
+button.name image {
+  -gtk-icon-size: 12px;
 }
 
 list.pages > label.heading,
@@ -685,8 +705,12 @@ box.sections > box > label.heading {
   padding: 0 16px;
 }
 
+list.rows > box.gap {
+  min-height: 16px;
+}
+
 box.content > label.title {
-  margin: 24px 32px 4px;
+  margin: 16px 32px 4px;
 }
 
 box.content > label.help {
