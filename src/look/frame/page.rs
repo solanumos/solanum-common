@@ -145,7 +145,7 @@ impl Page {
         row.set_header(gtk::Widget::NONE);
         row.place(self.downgrade(), place);
         match self.0.plain {
-            true => row.set_focusable(row.is_activatable()),
+            true => row.slim(),
             false => row.dress(),
         }
     }

@@ -511,6 +511,19 @@ impl Row {
         }
     }
 
+    pub(super) fn slim(&self) {
+        let state = self.state();
+        self.set_focusable(self.is_activatable());
+        for label in [&state.name, &state.help] {
+            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        }
+        let whole = gtk::pango::AttrList::new();
+        whole.insert(gtk::pango::AttrInt::new_insert_hyphens(false));
+        state.name.set_attributes(Some(&whole));
+        state.help.set_max_width_chars(1);
+        state.help.set_halign(gtk::Align::Fill);
+    }
+
     fn boxes(&self) -> Option<[gtk::Box; 3]> {
         let column = self.child().and_downcast::<gtk::Box>()?;
         let line = column.first_child().and_downcast::<gtk::Box>()?;
