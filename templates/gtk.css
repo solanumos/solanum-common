@@ -602,6 +602,17 @@ list.rows > row.critical:focus-within {
   outline-offset: -4px;
 }
 
+list.rows > row:focus-within entry:not(:focus-within),
+list.rows > row.critical entry:not(:focus-within) {
+  background-color: transparent;
+  color: inherit;
+  box-shadow: inset 0 0 0 1px var(--soft);
+}
+
+list.rows > row:focus-within entry:focus-within {
+  --soft: {{ fg-2 }};
+}
+
 list.rows > row:disabled {
   color: {{ fg-2 }};
 }
