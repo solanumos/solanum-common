@@ -8,6 +8,7 @@ use crate::words::t;
 
 const DAY: i32 = 24 * 60;
 const LONGEST: i32 = 22;
+const ROOM: i32 = 200;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -135,6 +136,14 @@ impl Control for Field {
     fn dress(&self) {
         if self.kind != Kind::Time {
             self.field.set_max_width_chars(LONGEST);
+        }
+    }
+
+    fn slim(&self, _: &Row, _: &gtk::Widget) {
+        if self.kind != Kind::Time {
+            self.field.set_width_chars(1);
+            self.field.set_max_width_chars(1);
+            self.field.set_width_request(ROOM);
         }
     }
 }
