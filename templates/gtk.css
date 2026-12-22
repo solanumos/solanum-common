@@ -122,11 +122,16 @@ button:hover,
 button.main {
   background-color: var(--ink);
   color: var(--paper);
+  box-shadow: 1px 1px 0 0 var(--paper), 4px 4px 0 0 var(--ink);
 }
 
 button.main:hover {
   background-color: var(--paper);
   color: var(--ink);
+}
+
+button.main:hover:not(:active) {
+  box-shadow: 4px 4px 0 0 var(--ink);
 }
 
 button:active,
