@@ -195,6 +195,10 @@ impl Page {
         self.0.list.invalidate_headers();
     }
 
+    pub fn marks(&self, marked: bool) {
+        self.0.next.borrow_mut().marks(marked);
+    }
+
     pub fn append(&self, widget: &impl IsA<gtk::Widget>) {
         self.0.extras.append(widget);
         self.0.frame.with(|frame| frame.refresh());

@@ -83,6 +83,7 @@ pub(in crate::look) struct Group {
 #[derive(Default)]
 struct Ways {
     lined: Cell<bool>,
+    marked: Cell<bool>,
     used: Cell<bool>,
 }
 
@@ -117,6 +118,10 @@ impl Place {
         group.map_or_else(String::new, |group| group.whose.clone())
     }
 
+    pub(in crate::look) fn marked(&self) -> bool {
+        self.ways.marked.get()
+    }
+
     pub(super) fn used(&self) {
         self.ways.used.set(true);
     }
@@ -125,6 +130,7 @@ impl Place {
         if self.ways.used.get() {
             let ways = Ways::default();
             ways.lined.set(self.ways.lined.get());
+            ways.marked.set(self.ways.marked.get());
             self.ways = Rc::new(ways);
         }
         &self.ways
@@ -132,6 +138,10 @@ impl Place {
 
     pub(super) fn lines(&mut self, lined: bool) {
         self.fresh().lined.set(lined);
+    }
+
+    pub(super) fn marks(&mut self, marked: bool) {
+        self.fresh().marked.set(marked);
     }
 }
 

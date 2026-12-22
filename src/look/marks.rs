@@ -41,6 +41,16 @@ fn word(status: Status) -> String {
     }
 }
 
+fn class(status: Status) -> &'static str {
+    match status {
+        Status::Pass => "pass",
+        Status::Fail => "fail",
+        Status::Warn => "warn",
+        Status::Running => "running",
+        Status::NotRun => "waiting",
+    }
+}
+
 pub(super) fn told(status: Status) -> String {
     match status {
         Status::Pass => t("Passed", &[]),
@@ -130,8 +140,17 @@ impl Mark {
         mark
     }
 
+    pub(super) fn show(&self, status: Option<Status>) {
+        self.root.set_visible(status.is_some());
+        if let Some(status) = status {
+            self.set(status);
+        }
+    }
+
     pub fn set(&self, status: Status) {
-        self.status.set(status);
+        self.root
+            .remove_css_class(class(self.status.replace(status)));
+        self.root.add_css_class(class(status));
         self.word.set_text(&format!("{:<4}", word(status)));
         self.root
             .update_property(&[gtk::accessible::Property::Label(&told(status))]);

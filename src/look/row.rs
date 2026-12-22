@@ -100,6 +100,8 @@ struct State {
     beside: gtk::Label,
     help: gtk::Label,
     mark: Mark,
+    found: OnceCell<Mark>,
+    status: Cell<Option<Status>>,
     value: RefCell<String>,
     changed: RefCell<Option<Heard>>,
     words: RefCell<String>,
@@ -174,6 +176,8 @@ impl Row {
             beside,
             help,
             mark,
+            found: OnceCell::new(),
+            status: Cell::new(None),
             value: RefCell::new(value),
             changed: RefCell::default(),
             words: RefCell::new(label.to_lowercase()),
@@ -351,23 +355,30 @@ impl Row {
     }
 
     pub fn status(&self, status: Option<Status>) {
-        let mark = &self.state().mark;
-        mark.widget().set_visible(status.is_some());
-        if let Some(status) = status {
-            mark.set(status);
+        self.state().status.set(status);
+        self.mark();
+        self.describe();
+    }
+
+    fn mark(&self) {
+        let state = self.state();
+        let status = state.status.get();
+        let going = matches!(status, Some(Status::Running | Status::NotRun));
+        let found = state.found.get();
+        if let Some(found) = found.filter(|_| status != Some(Status::Running)) {
+            found.show(status.filter(|_| !going));
         }
-        if status == Some(Status::Fail) {
+        state.mark.show(status.filter(|_| found.is_none() || going));
+        if status == Some(Status::Fail) && found.is_none() {
             self.add_css_class("critical");
         } else {
             self.remove_css_class("critical");
         }
-        self.describe();
     }
 
     fn describe(&self) {
         let state = self.state();
-        let shown = state.mark.widget().get_visible();
-        let status = shown.then(|| told(state.mark.status()));
+        let status = state.status.get().map(told);
         let mut said = status.into_iter().collect::<Vec<_>>();
         let [tag, own, beside] =
             [&state.tag, &state.whose, &state.beside].map(|label| label.text().to_string());
@@ -483,6 +494,11 @@ impl Row {
             self.widen();
             state.control.dress();
         }
+        let marked = state.place.borrow().marked() && !state.heads.get();
+        if marked && state.found.get().is_none() {
+            self.column();
+            self.mark();
+        }
     }
 
     fn boxes(&self) -> Option<[gtk::Box; 3]> {
@@ -514,6 +530,26 @@ impl Row {
             state.whose.set_valign(gtk::Align::Center);
             right.prepend(&state.whose);
         }
+    }
+
+    fn column(&self) {
+        let state = self.state();
+        let Some([_, line, _]) = self.boxes() else {
+            return;
+        };
+        let found = Mark::new(Status::NotRun);
+        found.show(None);
+        found.widget().add_css_class("chip");
+        found.widget().set_halign(gtk::Align::Start);
+        found
+            .widget()
+            .update_state(&[gtk::accessible::State::Hidden(true)]);
+        let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        slot.add_css_class("found");
+        slot.set_valign(gtk::Align::Start);
+        slot.append(found.widget());
+        line.prepend(&slot);
+        let _ = state.found.set(found);
     }
 
     pub(super) fn release(&self) {

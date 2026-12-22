@@ -832,6 +832,21 @@ box.paged:not(.searching) list.rows > row.heading box.text {
   margin: 4px 0;
 }
 
+box.found {
+  min-width: 54pt;
+  margin-top: 1px;
+}
+
+box.mark.chip {
+  min-height: 15pt;
+  padding: 0 6px;
+}
+
+box.mark.chip.fail {
+  background-color: var(--ink);
+  color: var(--paper);
+}
+
 box.hints {
   padding: 8px 32px;
   background-color: {{ raise }};
