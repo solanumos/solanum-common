@@ -469,6 +469,14 @@ impl Row {
         self.set_focusable(self.is_activatable());
     }
 
+    pub(super) fn rule(&self, ruled: bool) {
+        if ruled {
+            self.add_css_class("ruled");
+        } else {
+            self.remove_css_class("ruled");
+        }
+    }
+
     pub(super) fn dress(&self) {
         let state = self.state();
         if !state.dressed.replace(true) {

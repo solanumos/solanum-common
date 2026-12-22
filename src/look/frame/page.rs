@@ -132,7 +132,11 @@ impl Page {
     }
 
     pub fn add(&self, row: &Row) {
-        self.settle(row, self.0.next.borrow().clone());
+        let place = self.0.next.borrow().clone();
+        if !row.heads() {
+            place.used();
+        }
+        self.settle(row, place);
         self.0.list.append(row);
         self.0.frame.with(|frame| frame.refresh());
     }
@@ -184,6 +188,11 @@ impl Page {
             row.head();
             self.add(&row);
         }
+    }
+
+    pub fn lines(&self, lined: bool) {
+        self.0.next.borrow_mut().lines(lined);
+        self.0.list.invalidate_headers();
     }
 
     pub fn append(&self, widget: &impl IsA<gtk::Widget>) {

@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -42,7 +43,11 @@ impl Heading {
                 headed: self.row.is_some(),
             })
         });
-        (Place { group }, self.row)
+        let place = Place {
+            group,
+            ways: Rc::default(),
+        };
+        (place, self.row)
     }
 }
 
@@ -75,9 +80,16 @@ pub(in crate::look) struct Group {
     headed: bool,
 }
 
+#[derive(Default)]
+struct Ways {
+    lined: Cell<bool>,
+    used: Cell<bool>,
+}
+
 #[derive(Clone, Default)]
 pub(in crate::look) struct Place {
     group: Option<Rc<Group>>,
+    ways: Rc<Ways>,
 }
 
 impl Place {
@@ -96,9 +108,30 @@ impl Place {
         }
     }
 
+    fn lined(&self, other: &Place) -> bool {
+        self.ways.lined.get() && Rc::ptr_eq(&self.ways, &other.ways)
+    }
+
     pub(in crate::look) fn whose(&self) -> String {
         let group = self.group.as_ref();
         group.map_or_else(String::new, |group| group.whose.clone())
+    }
+
+    pub(super) fn used(&self) {
+        self.ways.used.set(true);
+    }
+
+    fn fresh(&mut self) -> &Ways {
+        if self.ways.used.get() {
+            let ways = Ways::default();
+            ways.lined.set(self.ways.lined.get());
+            self.ways = Rc::new(ways);
+        }
+        &self.ways
+    }
+
+    pub(super) fn lines(&mut self, lined: bool) {
+        self.fresh().lined.set(lined);
     }
 }
 
@@ -137,6 +170,9 @@ pub(super) fn head(row: &Row, before: Option<&Row>, among: Option<&str>) {
     let mine = row.placed();
     let other = before.map(Row::placed);
     let first = other.as_ref().is_none_or(|other| !mine.same(other));
+    let follows = other.is_some_and(|other| mine.lined(&other));
+    let ruled = follows && !first && among.is_none() && !before.is_some_and(Row::heads);
+    row.rule(ruled);
     if !first {
         row.set_header(gtk::Widget::NONE);
         return;

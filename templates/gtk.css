@@ -780,6 +780,17 @@ box.paged:not(.tight) list.rows > row box.control > entry {
   min-width: 150pt;
 }
 
+box.paged list.rows > row.ruled > box {
+  box-shadow: inset 0 1px 0 0 {{ line }};
+}
+
+box.paged list.rows > row.ruled:focus-within > box,
+box.paged list.rows > row.ruled:hover:not(.note) > box,
+box.paged list.rows > row:focus-within + row.ruled > box,
+box.paged list.rows > row:hover:not(.note) + row.ruled > box {
+  box-shadow: none;
+}
+
 box.paged list.rows > box.gap,
 box.paged list.rows > box.heading {
   padding: 32px 16px 0;
