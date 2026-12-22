@@ -61,6 +61,10 @@ pub(crate) trait Watcher {
     fn held(&self) -> bool {
         false
     }
+
+    fn quiet(&self) -> bool {
+        false
+    }
 }
 
 struct Kept {
@@ -78,6 +82,10 @@ impl Watcher for Kept {
             return true;
         }
         false
+    }
+
+    fn quiet(&self) -> bool {
+        true
     }
 }
 
@@ -380,10 +388,13 @@ impl Limit {
             if let (Some(fd), None) = (&waiter, gone) {
                 watched.push((fd.as_raw_fd(), libc::POLLIN));
             }
-            let timeout = until
-                .filter(|until| *until > now)
-                .map_or(TICK, |until| (until - now).min(TICK));
-            wait(&watched, timeout);
+            let most = match watcher.quiet() && waiter.is_some() {
+                true => Duration::MAX,
+                false => TICK,
+            };
+            let left = until.map(|until| until.saturating_duration_since(now));
+            let left = left.map(|left| if left.is_zero() { TICK } else { left });
+            wait(&watched, left.unwrap_or(most).min(most));
             let mut over = false;
             for (which, pipe) in pipes.iter_mut().enumerate() {
                 over |= drain(pipe, which, watcher, &mut chunk);
