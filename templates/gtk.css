@@ -564,6 +564,16 @@ list.rows > row {
   box-shadow: inset 0 -1px 0 0 {{ line }};
 }
 
+list.rows > row:hover {
+  --soft: {{ fg }};
+  background-color: {{ dim }};
+}
+
+list.rows > row.note:hover:not(.critical) {
+  --soft: {{ fg-2 }};
+  background-color: transparent;
+}
+
 list.rows > row:focus-within,
 list.rows > row.critical {
   --ink: {{ bg }};
