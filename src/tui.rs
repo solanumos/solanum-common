@@ -1,17 +1,19 @@
 use std::env;
 use std::io::{self, IsTerminal, Stdout};
+use std::ops::Range;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitStatus};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Once, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event as Input, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{cursor, execute};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -20,19 +22,37 @@ use crate::awk;
 use crate::events::{self, Ending, Event, Events, Kind as Said};
 use crate::print::{bar, squares};
 use crate::privilege::{self, Root};
-use crate::status::Status;
+use crate::status::{Status, console};
 use crate::text::{cut, pad, wide, wrapped};
 use crate::words::t;
 
-const LABEL: usize = 34;
-const ACROSS: usize = 76;
-const FAR: usize = 100;
+const PAGE: usize = 90;
+const TEXT: usize = 77;
+const EDGE: usize = 2;
+const GAP: usize = 2;
+const APART: usize = 3;
+const MARKS: usize = 11;
+const AIR: usize = 2;
 const FEW: usize = 8;
+const FRAME: usize = 4;
 const JUMP: usize = 10;
+const LOW: usize = 10;
+const ROOMY: usize = 18;
 const TICK: Duration = Duration::from_millis(100);
+const BEAT: Duration = Duration::from_millis(400);
 const LINES: usize = 3;
+const MOVES: &str = "Up Down";
 const DAY: i32 = 24 * 60;
 const KEPT: usize = 5000;
+const PLAIN: [(&str, &str); 7] = [
+    ("…", "."),
+    ("‹", "<"),
+    ("›", ">"),
+    ("’", "'"),
+    ("“", "\""),
+    ("”", "\""),
+    ("→", ">"),
+];
 const LEAVE: &[u8] = b"\x1b[?1049l\x1b[?25h";
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -41,6 +61,8 @@ static SAVED: OnceLock<libc::termios> = OnceLock::new();
 type Changed = Rc<dyn Fn(&str, &mut Screen)>;
 type Pressed = Rc<dyn Fn(&mut Screen)>;
 type Fill = Rc<dyn Fn() -> Vec<Row>>;
+type State = Rc<dyn Fn() -> String>;
+type Drawn = Line<'static>;
 
 #[derive(Clone)]
 enum Kind {
@@ -60,6 +82,7 @@ pub struct Row {
     label: String,
     kind: Kind,
     value: String,
+    detail: String,
     help: String,
     words: String,
     unit: String,
@@ -67,8 +90,31 @@ pub struct Row {
     changed: Option<Changed>,
 }
 
+struct Columns {
+    room: usize,
+    marks: usize,
+}
+
+struct Cells {
+    mark: Vec<Span<'static>>,
+    name: String,
+    value: String,
+    press: String,
+    whole: bool,
+}
+
+#[derive(Default)]
+struct Body {
+    lines: Vec<Drawn>,
+    rows: Vec<bool>,
+    chosen: Range<usize>,
+    named: Option<usize>,
+}
+
 pub struct Page {
     title: String,
+    about: String,
+    state: Option<State>,
     rows: Vec<Row>,
     fill: Option<Fill>,
     keys: Vec<(char, String, Pressed)>,
@@ -110,12 +156,40 @@ pub fn usable() -> bool {
         && env::var("TERM").is_ok_and(|term| !term.is_empty() && term != "dumb")
 }
 
-impl Status {
-    fn tag(self) -> String {
-        let word = self.caps();
-        let pad = 5usize.saturating_sub(word.chars().count());
-        format!("{} {word}{}", self.square(), " ".repeat(pad))
+fn tag(status: Status, across: usize) -> Vec<Span<'static>> {
+    let (square, word) = (status.square(), status.word());
+    let blank = " ".repeat(across.saturating_sub(GAP + wide(&word)));
+    match status {
+        Status::Fail => vec![
+            Span::raw(format!("{square} ")),
+            inverted(word),
+            Span::raw(blank),
+        ],
+        Status::NotRun => vec![dim(format!("{square} {word}{blank}"))],
+        _ => vec![Span::raw(format!("{square} {word}{blank}"))],
     }
+}
+
+fn alone(status: Status) -> usize {
+    GAP + wide(&status.word()) + GAP
+}
+
+fn marked(status: Status, text: &str, marks: usize, room: usize, most: usize) -> Vec<Drawn> {
+    let lines = few(text, room.saturating_sub(marks), most);
+    let lines = lines.into_iter().enumerate();
+    lines
+        .map(|(at, line)| {
+            let mut spans = match at {
+                0 => tag(status, marks),
+                _ => vec![Span::raw(" ".repeat(marks))],
+            };
+            spans.push(match status {
+                Status::NotRun => dim(line),
+                _ => Span::raw(line),
+            });
+            inset(spans)
+        })
+        .collect()
 }
 
 fn typed(key: &KeyEvent) -> Option<char> {
@@ -206,16 +280,6 @@ fn named<'a>(pairs: &'a [(String, String)], value: &'a str) -> &'a str {
         .map_or(value, |(_, label)| label.as_str())
 }
 
-fn columns(label: &str, value: &str, room: usize, last: bool) -> String {
-    let left = room.saturating_sub(wide(value) + 1);
-    let left = match last {
-        true => left,
-        false => left.min(wide(label)).max(LABEL.min(room / 2)),
-    };
-    let (label, value) = (cut(label, left), cut(value, room.saturating_sub(left + 1)));
-    format!("{} {value}", pad(&label, left))
-}
-
 fn dim(text: impl Into<String>) -> Span<'static> {
     Span::styled(text.into(), Style::new().add_modifier(Modifier::DIM))
 }
@@ -228,12 +292,93 @@ fn inverted(text: impl Into<String>) -> Span<'static> {
     Span::styled(text.into(), Style::new().add_modifier(Modifier::REVERSED))
 }
 
-fn hints(pairs: &[String], width: usize) -> Line<'static> {
-    let mut pairs = pairs.to_vec();
-    while pairs.len() > 1 && wide(&pairs.join(" · ")) > width {
-        pairs.remove(pairs.len() - 2);
+fn across(area: Rect) -> usize {
+    (area.width as usize).saturating_sub(EDGE + 1)
+}
+
+fn inset(line: impl Into<Drawn>) -> Drawn {
+    let mut line = line.into();
+    line.spans.insert(0, Span::raw(" ".repeat(EDGE)));
+    line
+}
+
+fn slab(text: &str, room: usize) -> Drawn {
+    let text = pad(&cut(text, room), room);
+    Line::from(vec![Span::raw(">"), inverted(format!(" {text} "))])
+}
+
+fn heading(text: &str, room: usize) -> Drawn {
+    inset(dim(cut(&text.to_uppercase(), room)))
+}
+
+fn framed(open: &str, text: &str, close: &str) -> Vec<Span<'static>> {
+    vec![dim(open), Span::raw(text.to_string()), dim(close)]
+}
+
+fn hint(keys: &str, does: &str) -> (String, String) {
+    (keys.to_string(), t(does, &[]))
+}
+
+fn hints(
+    own: &[(String, String)],
+    leaves: (String, String),
+    room: usize,
+    most: usize,
+) -> Vec<Drawn> {
+    let size = |(keys, does): &(String, String)| wide(keys) + 1 + wide(does);
+    let end = size(&leaves);
+    let left = room.saturating_sub(end + APART);
+    let mut own = own.to_vec();
+    let mut lines = loop {
+        let mut lines: Vec<(usize, Vec<Span<'static>>)> = vec![(0, Vec::new())];
+        for each in &own {
+            if lines
+                .last()
+                .is_some_and(|(used, _)| *used > 0 && used + APART + size(each) > left)
+            {
+                lines.push((0, Vec::new()));
+            }
+            if let Some((used, line)) = lines.last_mut() {
+                if *used > 0 {
+                    line.push(Span::raw(" ".repeat(APART)));
+                    *used += APART;
+                }
+                line.extend([Span::raw(each.0.clone()), dim(format!(" {}", each.1))]);
+                *used += size(each);
+            }
+        }
+        let moves = own.first().is_some_and(|(keys, _)| keys == MOVES);
+        let most = if moves { 1 } else { most };
+        let fits = lines.len() <= most && lines.iter().all(|(used, _)| *used <= left);
+        if fits || own.is_empty() {
+            break lines;
+        }
+        own.remove(if moves { 0 } else { own.len() - 1 });
+    };
+    if let Some((used, line)) = lines.last_mut() {
+        line.push(Span::raw(" ".repeat(room.saturating_sub(*used + end))));
+        line.extend([Span::raw(leaves.0), dim(format!(" {}", leaves.1))]);
     }
-    Line::from(dim(pairs.join(" · ")))
+    lines.into_iter().map(|(_, line)| inset(line)).collect()
+}
+
+fn answers(items: &[&str], now: &str, cursor: usize, room: usize) -> Vec<Drawn> {
+    let used = t("in use", &[]).to_uppercase();
+    let items = items.iter().enumerate();
+    items
+        .map(|(at, item)| {
+            let own = at > 0 && *item == now;
+            let left = room.saturating_sub(if own { wide(&used) + GAP } else { 0 });
+            let item = cut(item, left);
+            match (at == cursor, own) {
+                (true, true) => slab(&format!("{item}  {used}"), room),
+                (true, false) => slab(&item, room),
+                (false, true) => inset(vec![Span::raw(item), dim(format!("  {used}"))]),
+                (false, false) if at == 0 => inset(dim(item)),
+                (false, false) => inset(item),
+            }
+        })
+        .collect()
 }
 
 impl Row {
@@ -242,12 +387,17 @@ impl Row {
             label: label.to_string(),
             kind,
             value,
+            detail: String::new(),
             help: String::new(),
             words: label.to_lowercase(),
             unit: String::new(),
             status: None,
             changed: None,
         }
+    }
+
+    pub fn heading(label: &str) -> Row {
+        Row::build(label, Kind::Heading, String::new())
     }
 
     pub fn toggle(label: &str, on: bool) -> Row {
@@ -278,12 +428,21 @@ impl Row {
         Row::build(label, Kind::Button, press.to_string())
     }
 
+    pub fn opens(label: &str) -> Row {
+        Row::button(label, "")
+    }
+
     pub fn note(label: &str, detail: &str) -> Row {
-        Row::build(label, Kind::Note, detail.to_string())
+        Row::build(label, Kind::Note, detail.to_string()).keywords(&[detail])
     }
 
     pub fn arrange(label: &str, value: &str, names: &[(&str, &str)]) -> Row {
         Row::build(label, Kind::Arrange(owned(names)), joined(&parts(value)))
+    }
+
+    pub fn detail(mut self, text: &str) -> Row {
+        self.detail = text.to_string();
+        self.keywords(&[text])
     }
 
     pub fn help(mut self, text: &str) -> Row {
@@ -340,16 +499,76 @@ impl Row {
         self.selectable() && found(&self.words, filter)
     }
 
-    fn name(&self) -> String {
-        let tag = self.status.map(|status| format!("{} ", status.tag()));
-        tag.unwrap_or_default() + &self.label
+    fn acts(&self) -> bool {
+        !matches!(self.kind, Kind::Heading | Kind::Note)
+    }
+
+    fn turns(&self) -> bool {
+        matches!(self.kind, Kind::Choice(_) | Kind::Slider { .. })
+    }
+
+    fn unset(&self) -> bool {
+        matches!(self.kind, Kind::Time | Kind::Text) && self.value.is_empty()
+    }
+
+    fn cells(&self, columns: &Columns) -> Cells {
+        let (room, shown) = (columns.room, self.shown());
+        let mark = match self.status {
+            Some(_) if shown.is_empty() => columns.marks,
+            Some(status) => alone(status),
+            None => 0,
+        };
+        let turns = if self.turns() { FRAME } else { 0 };
+        let beside = match shown.is_empty() {
+            true => 0,
+            false => GAP + turns + wide(&shown),
+        };
+        let press = match self.kind {
+            Kind::Button => self.value.clone(),
+            _ => String::new(),
+        };
+        let end = match press.is_empty() {
+            true => 0,
+            false => GAP + FRAME + wide(&press),
+        };
+        let fits = mark + wide(&self.label) + beside + end <= room;
+        let (press, end) = if fits {
+            (press, end)
+        } else {
+            (String::new(), 0)
+        };
+        let across = room.saturating_sub(end + mark);
+        let name = cut(&self.label, across.saturating_sub(beside.min(room * 3 / 5)));
+        let left = across.saturating_sub(wide(&name) + GAP + turns);
+        let value = if beside > 0 {
+            cut(&shown, left)
+        } else {
+            shown.clone()
+        };
+        Cells {
+            mark: self
+                .status
+                .map(|status| tag(status, mark))
+                .unwrap_or_default(),
+            whole: name == self.label && value == shown,
+            name,
+            value,
+            press,
+        }
     }
 
     fn shown(&self) -> String {
+        let (full, empty) = squares();
         match &self.kind {
-            Kind::Toggle if self.value == "yes" => format!("{} {}", squares().0, t("On", &[])),
-            Kind::Toggle => format!("{} {}", squares().1, t("Off", &[])),
-            Kind::Choice(choices) => format!("‹ {} ›", named(choices, &self.value)),
+            Kind::Toggle => {
+                let (on, off) = (t("On", &[]), t("Off", &[]));
+                let across = wide(&on).max(wide(&off));
+                match self.value == "yes" {
+                    true => format!("{full} {}", pad(&on, across)),
+                    false => format!("{empty} {}", pad(&off, across)),
+                }
+            }
+            Kind::Choice(choices) => named(choices, &self.value).to_string(),
             Kind::Slider { min, max, .. } => {
                 let reading = awk::text(awk::value(&self.value));
                 let reading = match self.unit.as_str() {
@@ -360,17 +579,16 @@ impl Row {
                 let span = (max - min).max(f64::EPSILON);
                 let filled = ((awk::value(&self.value) - min) / span * 10.0)
                     .round()
-                    .clamp(0.0, 10.0);
-                let (full, empty) = squares();
+                    .clamp(0.0, 10.0) as usize;
                 format!(
                     "{}{} {reading}",
-                    full.repeat(filled as usize),
-                    empty.repeat(10 - filled as usize)
+                    full.repeat(filled),
+                    empty.repeat(10 - filled)
                 )
             }
-            Kind::Button => format!("[ {} ]", self.value),
+            Kind::Button => self.detail.clone(),
             Kind::Heading | Kind::Arrange(_) => String::new(),
-            Kind::Time | Kind::Text if self.value.is_empty() => t("Not set", &[]),
+            Kind::Time | Kind::Text if self.unset() => t("Not set", &[]),
             Kind::Time | Kind::Text | Kind::Note => self.value.clone(),
         }
     }
@@ -387,6 +605,8 @@ impl Page {
     pub fn new(title: &str) -> Page {
         Page {
             title: title.to_string(),
+            about: String::new(),
+            state: None,
             rows: Vec::new(),
             fill: None,
             keys: Vec::new(),
@@ -401,13 +621,23 @@ impl Page {
         }
     }
 
+    pub fn about(mut self, text: &str) -> Page {
+        self.about = text.to_string();
+        self
+    }
+
+    pub fn state(mut self, state: impl Fn() -> String + 'static) -> Page {
+        self.state = Some(Rc::new(state));
+        self
+    }
+
     pub fn row(mut self, row: Row) -> Page {
         self.rows.push(row);
         self
     }
 
     pub fn heading(self, text: &str) -> Page {
-        self.row(Row::build(text, Kind::Heading, String::new()))
+        self.row(Row::heading(text))
     }
 
     pub fn fill(mut self, rows: impl Fn() -> Vec<Row> + 'static) -> Page {
@@ -735,43 +965,74 @@ impl Page {
         row.told(row.value.clone())
     }
 
-    fn edge(&self) -> usize {
-        let buttons = self.rows.iter();
-        let buttons = buttons.filter(|row| matches!(row.kind, Kind::Button));
-        let long = buttons.map(|row| wide(&row.name()) + 1 + wide(&row.shown()));
-        long.max().unwrap_or(0).clamp(ACROSS, FAR)
+    fn columns(&self, room: usize) -> Columns {
+        let checks = self.rows.iter().filter(|row| row.shown().is_empty());
+        let checks: Vec<Status> = checks.filter_map(|row| row.status).collect();
+        let marks = match checks[..] {
+            [status] => alone(status),
+            _ => MARKS,
+        };
+        Columns { room, marks }
     }
 
-    fn lines(&self, at: usize, focused: bool, width: usize, edge: usize) -> Vec<Line<'static>> {
+    fn line(&self, row: &Row, focused: bool, columns: &Columns) -> Drawn {
+        let (room, held) = (columns.room, focused && row.acts());
+        let cells = row.cells(columns);
+        if let Some(draft) = self.draft.as_ref().filter(|_| focused) {
+            let field = room.saturating_sub(wide(&cells.name) + GAP);
+            let typed = tail(&format!("{draft}_"), field);
+            let name = inverted(format!(" {} ", cells.name));
+            return Line::from(vec![Span::raw(">"), name, Span::raw(format!(" {typed}"))]);
+        }
+        let quiet = row.status == Some(Status::NotRun);
+        let bare = cells.value.is_empty();
+        let name = match (focused, quiet && bare) {
+            (true, _) => bold(cells.name),
+            (false, true) => dim(cells.name),
+            (false, false) => Span::raw(cells.name),
+        };
+        let (mut left, mut end) = (vec![name], Vec::new());
+        let beside = !cells.press.is_empty();
+        match (bare, beside) {
+            (true, _) => left.splice(0..0, cells.mark).for_each(drop),
+            (false, true) => {
+                left.push(Span::raw(" ".repeat(GAP)));
+                left.extend(cells.mark);
+                left.push(dim(cells.value));
+            }
+            (false, false) => {
+                end.extend(cells.mark);
+                match row.turns() {
+                    true => end.extend(framed("‹ ", &cells.value, " ›")),
+                    false if quiet || row.unset() => end.push(dim(cells.value)),
+                    false => end.push(Span::raw(cells.value)),
+                }
+            }
+        }
+        if beside {
+            end.extend(framed("[ ", &cells.press, " ]"));
+        }
+        let taken: usize = left.iter().chain(&end).map(Span::width).sum();
+        left.push(Span::raw(" ".repeat(room.saturating_sub(taken))));
+        left.extend(end);
+        if held {
+            let text: String = left.iter().map(|span| span.content.as_ref()).collect();
+            return slab(&text, room);
+        }
+        left.insert(0, Span::raw(if focused { "> " } else { "  " }));
+        Line::from(left)
+    }
+
+    fn lines(&self, at: usize, focused: bool, columns: &Columns) -> Vec<Drawn> {
         let row = &self.rows[at];
         if let Kind::Heading = row.kind {
-            return vec![Line::from(bold(cut(&row.label, width)))];
+            return vec![heading(&row.label, columns.room)];
         }
-        let value = match (&self.draft, focused) {
-            (Some(draft), true) => tail(&format!("{draft}_"), width.saturating_sub(3) / 2),
-            _ => row.shown(),
-        };
-        let label = row.name();
-        let room = width.saturating_sub(3);
-        let text = match &row.kind {
-            _ if value.is_empty() => cut(&label, room),
-            Kind::Button => columns(&label, &value, room.min(edge), true),
-            _ => columns(&label, &value, room, false),
-        };
-        let flip = focused || row.status == Some(Status::Fail);
-        let first = match (focused, flip) {
-            (true, _) => Line::from(vec![
-                Span::raw(">"),
-                inverted(format!(" {} ", pad(&text, room))),
-            ]),
-            (false, true) => Line::from(vec![Span::raw("  "), inverted(text)]),
-            _ => Line::from(format!("  {text}")),
-        };
-        let mut lines = vec![first];
+        let mut lines = vec![self.line(row, focused, columns)];
         if let Kind::Arrange(names) = &row.kind {
             let sides = [t("Left", &[]), t("Middle", &[]), t("Right", &[])];
             for (line, (side, items)) in sides.iter().zip(parts(&row.value)).enumerate() {
-                let mut spans = vec![dim(format!("      {} ", pad(side, 8)))];
+                let mut spans = vec![dim(format!("    {} ", pad(side, 8)))];
                 for (spot, name) in items.iter().enumerate() {
                     let label = format!(" {} ", named(names, name));
                     if focused && line == self.line && spot == self.at {
@@ -792,122 +1053,206 @@ impl Page {
         lines
     }
 
-    fn keys(&self, deep: bool) -> Vec<String> {
-        let pair = |keys: &str, word: &str| format!("{keys} {}", t(word, &[]));
+    fn said(&self, at: usize, columns: &Columns) -> Vec<String> {
+        let row = &self.rows[at];
+        let text = columns.room.min(TEXT);
+        let shown = row.shown();
+        if let Kind::Heading = row.kind {
+            return Vec::new();
+        }
+        match (row.cells(columns).whole, shown.is_empty()) {
+            (true, _) if row.help.is_empty() => Vec::new(),
+            (true, _) => few(&row.help, text, 2),
+            (false, true) => few(&row.label, text, 3),
+            (false, false) => few(&format!("{}: {shown}", row.label), text, 3),
+        }
+    }
+
+    fn leaves(&self, deep: bool) -> (String, String) {
+        match (self.draft.is_some(), self.searching, deep) {
+            (true, _, _) => hint("Esc", "cancel"),
+            (_, true, _) => hint("Esc", "clear"),
+            (_, _, true) => hint("Esc", "go back"),
+            _ => hint("Esc", "close"),
+        }
+    }
+
+    fn keys(&self) -> Vec<(String, String)> {
+        let row = self.current().map(|at| &self.rows[at]);
         if self.draft.is_some() {
-            let time = self
-                .current()
-                .is_some_and(|at| matches!(self.rows[at].kind, Kind::Time));
-            let mut keys = vec![pair("Enter", "save"), pair("Esc", "cancel")];
-            if time {
-                keys.insert(0, pair("Up Down", "15 minutes"));
+            let mut keys = vec![hint("Enter", "save")];
+            if row.is_some_and(|row| matches!(row.kind, Kind::Time)) {
+                keys.insert(0, hint("Up Down", "15 minutes"));
             }
             return keys;
         }
-        let mut keys = match self.current().map(|at| &self.rows[at]) {
+        let own = match row {
             Some(row) => match &row.kind {
-                Kind::Toggle if self.searching => vec![pair("Enter", "flip")],
-                Kind::Toggle => vec![pair("Space", "flip")],
-                Kind::Choice(_) => vec![pair("Left Right", "change"), pair("Enter", "choose")],
-                Kind::Slider { .. } => vec![pair("Left Right", "change")],
-                Kind::Time | Kind::Text => vec![pair("Enter", "edit")],
-                Kind::Button => vec![format!("Enter {}", row.value.to_lowercase())],
+                Kind::Toggle if self.searching => vec![hint("Enter", "flip")],
+                Kind::Toggle => vec![hint("Space", "flip")],
+                Kind::Choice(_) => vec![hint("Left Right", "change"), hint("Enter", "choose")],
+                Kind::Slider { .. } => vec![hint("Left Right", "change")],
+                Kind::Time | Kind::Text => vec![hint("Enter", "edit")],
+                Kind::Button if row.value.is_empty() => vec![hint("Enter", "open")],
+                Kind::Button => vec![(String::from("Enter"), row.value.to_lowercase())],
                 Kind::Arrange(_)
                     if self.at >= parts(&row.value)[self.line.min(LINES - 1)].len() =>
                 {
-                    vec![pair("Left Right", "move"), pair("Enter", "add one")]
+                    vec![hint("Left Right", "move"), hint("Enter", "add one")]
                 }
                 Kind::Arrange(_) => vec![
-                    pair("Left Right", "move"),
-                    pair("Shift Arrows", "move it"),
-                    pair("Delete", "take it off"),
+                    hint("Left Right", "move"),
+                    hint("Shift Arrows", "move it"),
+                    hint("Delete", "take it off"),
                 ],
                 Kind::Heading | Kind::Note => Vec::new(),
             },
             None => Vec::new(),
         };
+        let mut keys = vec![hint(MOVES, "move")];
+        keys.extend(own);
         if !self.searching {
-            keys.extend(
-                self.keys
-                    .iter()
-                    .map(|(letter, does, _)| format!("{letter} {does}")),
-            );
-            keys.push(pair("/", "search"));
+            let own = self.keys.iter();
+            keys.extend(own.map(|(letter, does, _)| (letter.to_string(), does.clone())));
+            if self.rows.len() >= FEW {
+                keys.push(hint("/", "search"));
+            }
         }
-        keys.push(match (self.searching, deep) {
-            (true, _) => pair("Esc", "clear"),
-            (false, true) => pair("Esc", "go back"),
-            (false, false) => pair("Esc", "close"),
-        });
         keys
     }
 
-    fn draw(
-        &mut self,
-        area: ratatui::layout::Rect,
-        notice: &Notice,
-        deep: bool,
-    ) -> Vec<Line<'static>> {
-        let width = area.width as usize;
-        let height = area.height as usize;
-        let shown = self.shown();
-        let current = self.current();
-        let help = current.map_or("", |at| self.rows[at].help.as_str());
-        let mut foot = notice.lines(width);
-        foot.extend(
-            few(help, width, 2)
-                .into_iter()
-                .map(|line| Line::from(dim(line))),
-        );
-        let room = height.saturating_sub(3 + foot.len()).max(1);
-        let spans: Vec<usize> = shown
-            .iter()
-            .map(|at| match self.rows[*at].kind {
-                Kind::Arrange(_) => 1 + LINES,
-                _ => 1,
-            })
-            .collect();
-        if spans.is_empty() {
-            self.top = 0;
-        } else {
-            let cursor = self.cursor.min(spans.len() - 1);
-            self.top = self.top.min(cursor);
-            while self.top < cursor && spans[self.top..=cursor].iter().sum::<usize>() > room {
-                self.top += 1;
-            }
-            while self.top > 0 && spans[self.top - 1..].iter().sum::<usize>() <= room {
-                self.top -= 1;
-            }
-        }
-        let mut title = vec![bold(cut(&self.title, width))];
+    fn told(&self, room: usize) -> Vec<Drawn> {
+        let lines = match self.about.is_empty() {
+            true => Vec::new(),
+            false => few(&self.about, room, 2),
+        };
+        lines.into_iter().map(|line| inset(dim(line))).collect()
+    }
+
+    fn head(&self, room: usize, height: usize, place: &str) -> Vec<Drawn> {
+        let mut title = vec![bold(cut(&self.title, room))];
         if self.searching {
-            title.push(dim(format!("  ·  {} {}_", t("Search:", &[]), self.filter)));
+            title.push(dim(format!("   {} ", t("Search:", &[]))));
+            title.push(Span::raw(format!("{}_", self.filter)));
         }
-        let mut lines = vec![Line::from(title), Line::default()];
-        let mut used = 0;
-        let edge = self.edge();
-        for (index, at) in shown.iter().enumerate().skip(self.top) {
-            let focused = Some(*at) == current && index == self.cursor;
-            for line in self.lines(*at, focused, width, edge) {
-                if used < room {
-                    lines.push(line);
-                    used += 1;
-                }
+        let state = self.state.as_ref().map(|state| state());
+        let sides = [state.as_deref().unwrap_or_default(), place];
+        let sides = sides.into_iter().filter(|side| !side.is_empty());
+        let side = sides.collect::<Vec<_>>().join("   ");
+        let mut lines = vec![inset(with_side(title, &side, room))];
+        if height >= LOW {
+            lines.push(Line::default());
+        }
+        lines
+    }
+
+    fn strip(&self, columns: &Columns, height: usize, notice: &Notice) -> Vec<Drawn> {
+        let mut lines = notice.lines(columns.room);
+        if height >= LOW {
+            let shown = self.shown();
+            let tall = shown.iter().map(|at| self.said(*at, columns).len()).max();
+            let tall = tall.unwrap_or(0);
+            if tall > 0 && !lines.is_empty() && height >= ROOMY {
+                lines.push(Line::default());
             }
+            let tall = lines.len() + tall;
+            let said = self.current().map(|at| self.said(at, columns));
+            lines.extend(said.into_iter().flatten().map(inset));
+            lines.resize(tall.max(lines.len()), Line::default());
+        }
+        lines
+    }
+
+    fn body(&self, shown: &[usize], columns: &Columns) -> Body {
+        let current = self.current();
+        let mut body = Body::default();
+        for (index, at) in shown.iter().enumerate() {
+            let row = &self.rows[*at];
+            let head = matches!(row.kind, Kind::Heading);
+            if head && !row.label.is_empty() && !body.lines.is_empty() {
+                body.lines.push(Line::default());
+            }
+            let focused = Some(*at) == current && index == self.cursor;
+            let start = body.lines.len();
+            body.lines.extend(self.lines(*at, focused, columns));
+            if focused {
+                body.chosen = body.named.unwrap_or(start)..body.lines.len();
+            }
+            body.named = head.then_some(start);
+            body.rows.resize(start, false);
+            body.rows.resize(body.lines.len(), !head);
         }
         if shown.is_empty() {
             let none = match self.filter.is_empty() {
                 true => t("There's nothing here yet", &[]),
                 false => t("Nothing matches %s", &[&self.filter]),
             };
-            lines.push(Line::from(dim(format!("  {none}"))));
-            used += 1;
+            body.lines.push(inset(dim(none)));
+            body.rows.push(true);
         }
-        lines.extend((used..room).map(|_| Line::default()));
-        lines.extend(foot);
-        lines.push(hints(&self.keys(deep), width));
-        lines
+        body
     }
+
+    fn draw(&mut self, area: Rect, notice: &Notice, deep: bool) -> Vec<Drawn> {
+        let (room, height) = (across(area), area.height as usize);
+        let columns = self.columns(room);
+        let shown = self.shown();
+        let Body {
+            mut lines,
+            rows,
+            chosen,
+            ..
+        } = self.body(&shown, &columns);
+        let strip = self.strip(&columns, height, notice);
+        let most = if height >= ROOMY { 2 } else { 1 };
+        let keys = hints(&self.keys(), self.leaves(deep), room, most);
+        let air = usize::from(height >= LOW);
+        let left = height.saturating_sub(1 + air * 2 + strip.len() + keys.len());
+        let apart = air.min(strip.len());
+        let apart = if lines.len() == left { 0 } else { apart };
+        let left = left.saturating_sub(apart).max(1);
+        let place = match lines.len() > left {
+            true => self.place(&shown),
+            false => String::new(),
+        };
+        self.top = follow(self.top, &chosen, left, lines.len());
+        let last = lines.len().min(self.top + left);
+        let bare = rows[self.top..last].iter().rev().take_while(|row| !**row);
+        let last = last - if last < lines.len() { bare.count() } else { 0 };
+        let mut page = self.head(room, height, &place);
+        let about = self.told(room);
+        if lines.len() + about.len() <= left {
+            page.splice(1..1, about);
+        }
+        page.extend(lines.drain(self.top..last));
+        let end = height.saturating_sub(keys.len());
+        if !strip.is_empty() {
+            let free = end.saturating_sub(page.len() + strip.len() + apart);
+            page.resize(page.len() + free.min(AIR), Line::default());
+            page.extend(strip);
+        }
+        page.resize(end, Line::default());
+        page.extend(keys);
+        page
+    }
+
+    fn place(&self, shown: &[usize]) -> String {
+        let stops = |shown: &[usize]| {
+            let stops = shown.iter().filter(|at| self.rows[**at].selectable());
+            stops.count()
+        };
+        let at = stops(&shown[..shown.len().min(self.cursor + 1)]);
+        t("%d of %d", &[&at, &stops(shown)])
+    }
+}
+
+fn with_side(mut line: Vec<Span<'static>>, side: &str, width: usize) -> Drawn {
+    let used: usize = line.iter().map(Span::width).sum();
+    if !side.is_empty() && used + 2 + wide(side) <= width {
+        line.push(Span::raw(" ".repeat(width - used - wide(side))));
+        line.push(dim(side.to_string()));
+    }
+    Line::from(line)
 }
 
 fn few(text: &str, width: usize, most: usize) -> Vec<String> {
@@ -919,30 +1264,23 @@ fn few(text: &str, width: usize, most: usize) -> Vec<String> {
     lines
 }
 
+fn follow(top: usize, chosen: &Range<usize>, room: usize, all: usize) -> usize {
+    let near = top.max(chosen.end.saturating_sub(room)).min(chosen.start);
+    let next = match near.abs_diff(top) > room / 2 {
+        true => chosen.start.saturating_sub(room / 2),
+        false => near,
+    };
+    next.min(all.saturating_sub(room))
+}
+
 impl Notice {
-    fn lines(&self, width: usize) -> Vec<Line<'static>> {
-        if self.text.is_empty() {
-            return Vec::new();
+    fn lines(&self, room: usize) -> Vec<Drawn> {
+        let text = room.min(TEXT);
+        match self.status {
+            _ if self.text.is_empty() => Vec::new(),
+            Some(status) => marked(status, &self.text, alone(status), text, 3),
+            None => few(&self.text, text, 3).into_iter().map(inset).collect(),
         }
-        let tag = self
-            .status
-            .map(|status| format!("{} ", status.tag()))
-            .unwrap_or_default();
-        let indent = wide(&tag);
-        let room = width.saturating_sub(indent);
-        let lines = few(&self.text, room, 3).into_iter().enumerate();
-        lines
-            .map(|(at, line)| {
-                let line = match at {
-                    0 => format!("{tag}{line}"),
-                    _ => format!("{}{line}", " ".repeat(indent)),
-                };
-                match self.status {
-                    Some(Status::Fail) => Line::from(inverted(pad(&line, width))),
-                    _ => Line::from(line),
-                }
-            })
-            .collect()
     }
 }
 
@@ -1003,21 +1341,48 @@ pub fn run(page: Page) -> io::Result<()> {
     screen.open(page)
 }
 
+enum Step {
+    Mark(Status, String),
+    Rule(String),
+    Words(String),
+    Note(String),
+}
+
 struct Following {
-    steps: Vec<(Option<Status>, String)>,
+    steps: Vec<Step>,
     progress: Option<(String, u64, u64)>,
     log: Vec<String>,
+    since: Instant,
+    ended: Option<bool>,
 }
 
 impl Following {
+    fn new() -> Following {
+        Following {
+            steps: Vec::new(),
+            progress: None,
+            log: Vec::new(),
+            since: Instant::now(),
+            ended: None,
+        }
+    }
+
+    fn running(&mut self) -> Option<&mut Step> {
+        let mut steps = self.steps.iter_mut().rev();
+        steps.find(|step| matches!(step, Step::Mark(Status::Running, _)))
+    }
+
     fn finish(&mut self, status: Status) {
-        if let Some(step) = self
-            .steps
-            .iter_mut()
-            .rev()
-            .find(|(mark, _)| *mark == Some(Status::Running))
-        {
-            step.0 = Some(status);
+        if let Some(Step::Mark(mark, _)) = self.running() {
+            *mark = status;
+        }
+    }
+
+    fn told(&mut self, status: Status, text: String) {
+        let step = Step::Mark(status, text);
+        match self.running() {
+            Some(running) => *running = step,
+            None => self.steps.push(step),
         }
     }
 
@@ -1027,32 +1392,25 @@ impl Following {
             Said::Busy => {
                 self.finish(Status::Pass);
                 self.progress = None;
-                self.steps.push((Some(Status::Running), text));
+                self.steps.push(Step::Mark(Status::Running, text));
             }
             Said::Done => self.finish(Status::Pass),
-            Said::Ok => {
-                self.finish(Status::Pass);
-                self.steps.push((Some(Status::Pass), text));
-            }
-            Said::Warn => {
-                self.finish(Status::Warn);
-                self.steps.push((Some(Status::Warn), text));
-            }
-            Said::Fail => {
-                self.finish(Status::Fail);
-                self.steps.push((Some(Status::Fail), text));
-            }
-            Said::Skip => {
-                self.finish(Status::NotRun);
-                self.steps.push((Some(Status::NotRun), text));
-            }
-            Said::Rule => self.steps.push((None, text)),
+            Said::Ok => self.told(Status::Pass, text),
+            Said::Warn => self.told(Status::Warn, text),
+            Said::Fail => self.told(Status::Fail, text),
+            Said::Skip => self.told(Status::NotRun, text),
+            Said::Rule => self.steps.push(Step::Rule(text)),
             Said::Result => {
                 let status = event.items.last().and_then(|word| Status::from_caps(word));
-                self.steps.push((status, text));
+                match status {
+                    Some(status) => self.told(status, text),
+                    None => self.steps.push(Step::Words(text)),
+                }
             }
+            Said::Text => self.steps.push(Step::Words(text)),
+            Said::Note => self.steps.push(Step::Note(text)),
             Said::Progress => self.progress = Some((text, event.done, event.total)),
-            Said::Text | Said::Note | Said::Log => {
+            Said::Log => {
                 self.log.extend(text.lines().map(String::from));
                 let extra = self.log.len().saturating_sub(KEPT);
                 self.log.drain(..extra);
@@ -1061,62 +1419,79 @@ impl Following {
         }
     }
 
+    fn keys(&self) -> Vec<(String, String)> {
+        match self.log.is_empty() {
+            true => Vec::new(),
+            false => vec![hint("L", "show the log")],
+        }
+    }
+
+    fn step(&self, step: &Step, room: usize) -> Vec<Drawn> {
+        let across = room.min(MARKS + TEXT);
+        let under = |text: &str| few(text, across.saturating_sub(MARKS), 3).into_iter();
+        let start = || Span::raw(" ".repeat(MARKS));
+        match step {
+            Step::Rule(text) => vec![Line::default(), heading(text, room)],
+            Step::Mark(status, words) => {
+                let mut lines = marked(*status, words, MARKS, across, 3);
+                let beat = self.since.elapsed().as_millis() / BEAT.as_millis() % 2 == 1;
+                if *status == Status::Running && beat {
+                    for span in &mut lines[0].spans {
+                        span.content = span.content.replacen('▩', "▦", 1).into();
+                    }
+                }
+                lines
+            }
+            Step::Words(words) => under(words)
+                .map(|line| inset(vec![start(), Span::raw(line)]))
+                .collect(),
+            Step::Note(words) => under(words)
+                .map(|line| inset(vec![start(), dim(line)]))
+                .collect(),
+        }
+    }
+
     fn lines(
         &self,
         title: &str,
-        width: usize,
-        height: usize,
-        keys: &[String],
-    ) -> Vec<Line<'static>> {
-        let mut lines = vec![Line::from(bold(cut(title, width))), Line::default()];
-        let mut steps: Vec<Line<'static>> = self
-            .steps
-            .iter()
-            .map(|(status, text)| match status {
-                Some(Status::Fail) => Line::from(vec![
-                    Span::raw("  "),
-                    inverted(cut(
-                        &format!("{} {text}", Status::Fail.tag()),
-                        width.saturating_sub(2),
-                    )),
-                ]),
-                Some(status) => Line::from(format!(
-                    "  {}",
-                    cut(&format!("{} {text}", status.tag()), width.saturating_sub(2))
-                )),
-                None => Line::from(bold(cut(text, width))),
-            })
-            .collect();
-        let mut below: Vec<Line<'static>> = Vec::new();
+        area: Rect,
+        own: &[(String, String)],
+        leaves: (String, String),
+    ) -> Vec<Drawn> {
+        let (room, height) = (across(area), area.height as usize);
+        let mut head = vec![inset(bold(cut(title, room))), Line::default()];
+        let mut steps: Vec<Drawn> = Vec::new();
+        for step in &self.steps {
+            steps.extend(self.step(step, room));
+        }
+        if steps.first().is_some_and(|line| line.width() == 0) {
+            steps.remove(0);
+        }
         if let Some((text, done, total)) = &self.progress {
-            below.push(Line::default());
-            below.push(Line::from(format!(
-                "  {}",
-                cut(text, width.saturating_sub(2))
-            )));
-            below.push(Line::from(format!("  {}", bar(*done, *total))));
+            let start = || Span::raw(" ".repeat(MARKS));
+            let text = cut(text, room.saturating_sub(MARKS));
+            steps.push(inset(vec![start(), Span::raw(bar(*done, *total))]));
+            steps.push(inset(vec![start(), dim(text)]));
         }
-        let room = height.saturating_sub(lines.len() + below.len() + 3);
-        let log_room = room.saturating_sub(steps.len()).min(6);
-        let step_room = room.saturating_sub(log_room);
-        let skip = steps.len().saturating_sub(step_room);
-        lines.extend(steps.drain(skip..));
-        lines.extend(below);
-        if log_room > 1 && !self.log.is_empty() {
-            lines.push(Line::default());
-            let start = self.log.len().saturating_sub(log_room - 1);
-            for line in &self.log[start..] {
-                lines.push(Line::from(dim(format!(
-                    "  {}",
-                    cut(line, width.saturating_sub(2))
-                ))));
-            }
+        let keys = hints(own, leaves, room, 1);
+        let left = height.saturating_sub(head.len() + keys.len() + 1);
+        let most = match self.ended {
+            None => 6,
+            Some(false) => 12,
+            Some(true) => 0,
+        };
+        let free = left.saturating_sub(steps.len() + 1).min(most);
+        let skip = steps.len().saturating_sub(left);
+        head.extend(steps.into_iter().skip(skip));
+        if free > 1 && !self.log.is_empty() {
+            head.push(Line::default());
+            let start = self.log.len().saturating_sub(free);
+            let log = self.log[start..].iter();
+            head.extend(log.map(|line| inset(dim(cut(line, room)))));
         }
-        let filled = height.saturating_sub(1);
-        lines.truncate(filled);
-        lines.extend((lines.len()..filled).map(|_| Line::default()));
-        lines.push(hints(keys, width));
-        lines
+        head.resize(height.saturating_sub(keys.len()), Line::default());
+        head.extend(keys);
+        head
     }
 }
 
@@ -1145,12 +1520,12 @@ impl Screen {
         })
     }
 
-    fn paint(
-        &mut self,
-        lines: impl FnOnce(ratatui::layout::Rect) -> Vec<Line<'static>>,
-    ) -> io::Result<()> {
+    fn paint(&mut self, across: usize, lines: impl FnOnce(Rect) -> Vec<Drawn>) -> io::Result<()> {
         self.terminal.draw(|frame| {
-            let area = frame.area();
+            let whole = frame.area();
+            let width = whole.width.min(across as u16);
+            let x = (whole.width - width) / 2;
+            let area = Rect { x, width, ..whole };
             let mut lines = lines(area);
             for span in lines.iter_mut().flat_map(|line| line.spans.iter_mut()) {
                 if span.content.chars().any(char::is_control) {
@@ -1158,6 +1533,14 @@ impl Screen {
                 }
             }
             frame.render_widget(Paragraph::new(lines), area);
+            if console() {
+                for cell in &mut frame.buffer_mut().content {
+                    let fancy = PLAIN.iter().find(|(fancy, _)| *fancy == cell.symbol());
+                    if let Some((_, plain)) = fancy {
+                        cell.set_symbol(plain);
+                    }
+                }
+            }
         })?;
         Ok(())
     }
@@ -1200,7 +1583,7 @@ impl Screen {
         loop {
             let notice = self.notice.clone();
             let deep = self.depth > 1;
-            self.paint(|area| page.draw(area, &notice, deep))?;
+            self.paint(PAGE, |area| page.draw(area, &notice, deep))?;
             let Some(key) = self.key(page.every)? else {
                 if page.every.is_some() && page.draft.is_none() {
                     page.refill();
@@ -1229,7 +1612,8 @@ impl Screen {
                     let labels: Vec<&str> =
                         choices.iter().map(|(_, label)| label.as_str()).collect();
                     let title = page.rows[at].label.clone();
-                    if let Some(label) = self.choose(&title, &[], &labels)? {
+                    let now = named(&choices, &page.rows[at].value);
+                    if let Some(label) = self.choose_from(&title, &[], &labels, now)? {
                         if let Some((value, _)) = choices.iter().find(|(_, each)| *each == label) {
                             let row = &mut page.rows[at];
                             if row.value != *value {
@@ -1279,57 +1663,33 @@ impl Screen {
         lines: &[&str],
         items: &[&str],
     ) -> io::Result<Option<String>> {
+        self.choose_from(title, lines, items, "")
+    }
+
+    fn choose_from(
+        &mut self,
+        title: &str,
+        lines: &[&str],
+        items: &[&str],
+        now: &str,
+    ) -> io::Result<Option<String>> {
         let back = t("Go back", &[]);
-        let mut filter = String::new();
-        let mut cursor = 0usize;
-        let mut top = 0usize;
+        let mut asking = Asking {
+            title,
+            lines,
+            now,
+            many: items.len() >= FEW,
+            filter: String::new(),
+            top: 0,
+        };
+        let first = items.iter().position(|item| *item == now);
+        let mut cursor = first.map_or(0, |at| at + 1);
         loop {
+            let filter = asking.filter.clone();
             let mut all = vec![back.as_str()];
             all.extend(items.iter().copied().filter(|item| found(item, &filter)));
             cursor = cursor.min(all.len() - 1);
-            let mut keys = vec![
-                format!("Up Down {}", t("move", &[])),
-                format!("Enter {}", t("choose", &[])),
-            ];
-            if items.len() >= FEW {
-                keys.push(t("Type to search", &[]));
-            }
-            keys.push(match filter.is_empty() {
-                true => format!("Esc {}", t("go back", &[])),
-                false => format!("Esc {}", t("clear", &[])),
-            });
-            self.paint(|area| {
-                let width = area.width as usize;
-                let height = area.height as usize;
-                let mut head = vec![bold(cut(title, width))];
-                if !filter.is_empty() {
-                    head.push(dim(format!("  ·  {} {filter}", t("Search:", &[]))));
-                }
-                let mut shown = vec![Line::from(head), Line::default()];
-                for line in lines {
-                    shown.extend(wrapped(line, width).into_iter().map(Line::from));
-                }
-                if !lines.is_empty() {
-                    shown.push(Line::default());
-                }
-                shown.truncate(height.saturating_sub(1 + all.len().min(3)).max(1));
-                let room = height.saturating_sub(shown.len() + 1).max(1);
-                top = top.min(cursor).max((cursor + 1).saturating_sub(room));
-                for (at, item) in all.iter().enumerate().skip(top).take(room) {
-                    let across = width.saturating_sub(3);
-                    let item = cut(item, across);
-                    shown.push(if at == cursor {
-                        let item = pad(&item, across);
-                        Line::from(vec![Span::raw(">"), inverted(format!(" {item} "))])
-                    } else {
-                        Line::from(format!("  {item}"))
-                    });
-                }
-                shown.truncate(height.saturating_sub(1));
-                shown.extend((shown.len()..height.saturating_sub(1)).map(|_| Line::default()));
-                shown.push(hints(&keys, width));
-                shown
-            })?;
+            self.paint(PAGE, |area| asking.lines(&all, cursor, area))?;
             let Some(key) = self.key(None)? else {
                 continue;
             };
@@ -1341,23 +1701,23 @@ impl Screen {
                 KeyCode::Home => cursor = 0,
                 KeyCode::End => cursor = all.len() - 1,
                 KeyCode::Esc if !filter.is_empty() => {
-                    filter.clear();
+                    asking.filter.clear();
                     cursor = 0;
                 }
                 KeyCode::Esc => return Ok(None),
                 _ if control(&key, 'c') => return Ok(None),
                 KeyCode::Backspace if !filter.is_empty() => {
-                    filter.pop();
+                    asking.filter.pop();
                     cursor = 0;
                 }
                 KeyCode::Enter if cursor == 0 => return Ok(None),
                 KeyCode::Enter => return Ok(Some(all[cursor].to_string())),
-                _ if items.len() < FEW => {}
+                _ if !asking.many => {}
                 _ => {
                     if let Some(letter) = typed(&key) {
-                        filter.push(letter);
-                        let left = items.iter().filter(|item| found(item, &filter)).count();
-                        cursor = usize::from(left > 0);
+                        asking.filter.push(letter);
+                        let left = items.iter().any(|item| found(item, &asking.filter));
+                        cursor = usize::from(left);
                     }
                 }
             }
@@ -1378,38 +1738,11 @@ impl Screen {
     ) -> io::Result<Option<String>> {
         let mut text = value.to_string();
         loop {
-            let keys = vec![
-                format!("Enter {enter}"),
-                format!("Esc {}", t("go back", &[])),
-            ];
-            let shown = if secret {
-                "*".repeat(text.chars().count())
-            } else {
-                text.clone()
+            let shown = match secret {
+                true => "*".repeat(text.chars().count()),
+                false => text.clone(),
             };
-            self.paint(|area| {
-                let width = area.width as usize;
-                let height = area.height as usize;
-                let mut lines: Vec<Line> = wrapped(title, width)
-                    .into_iter()
-                    .map(|line| Line::from(bold(line)))
-                    .collect();
-                lines.push(Line::default());
-                for line in above {
-                    lines.extend(wrapped(line, width).into_iter().map(Line::from));
-                }
-                if !above.is_empty() {
-                    lines.push(Line::default());
-                }
-                lines.truncate(height.saturating_sub(2));
-                lines.push(Line::from(format!(
-                    "  {}_",
-                    tail(&shown, width.saturating_sub(4))
-                )));
-                lines.extend((lines.len()..height.saturating_sub(1)).map(|_| Line::default()));
-                lines.push(hints(&keys, width));
-                lines
-            })?;
+            self.paint(PAGE, |area| written(title, above, &shown, enter, area))?;
             let Some(key) = self.key(None)? else {
                 continue;
             };
@@ -1446,27 +1779,28 @@ impl Screen {
 
     pub fn view(&mut self, title: &str, lines: &[String]) -> io::Result<()> {
         let mut top = 0usize;
+        let longest = lines.iter().map(|line| wide(line)).max().unwrap_or(0);
+        let page = PAGE.max(longest + EDGE + 1);
         loop {
             let size = self.terminal.size()?;
-            let width = size.width as usize;
-            let room = (size.height as usize).saturating_sub(3).max(1);
-            let all: Vec<String> = lines.iter().flat_map(|line| wrapped(line, width)).collect();
-            let last = all.len().saturating_sub(room);
+            let room = page.min(size.width as usize).saturating_sub(EDGE + 1);
+            let tall = (size.height as usize).saturating_sub(4).max(1);
+            let all: Vec<String> = lines.iter().flat_map(|line| wrapped(line, room)).collect();
+            let last = all.len().saturating_sub(tall);
             top = top.min(last);
-            let keys = vec![
-                format!("Up Down {}", t("scroll", &[])),
-                format!("Esc {}", t("go back", &[])),
-            ];
-            self.paint(|_| {
-                let mut shown = vec![Line::from(bold(cut(title, width))), Line::default()];
-                shown.extend(
-                    all[top..(top + room).min(all.len())]
-                        .iter()
-                        .cloned()
-                        .map(Line::from),
-                );
-                shown.extend((shown.len()..room + 2).map(|_| Line::default()));
-                shown.push(hints(&keys, width));
+            let mut keys = Vec::new();
+            let mut place = String::new();
+            if last > 0 {
+                keys.push(hint("Up Down", "scroll"));
+                place = t("%d of %d", &[&(top + tall).min(all.len()), &all.len()]);
+            }
+            self.paint(page, |_| {
+                let title = vec![bold(cut(title, room))];
+                let mut shown = vec![inset(with_side(title, &place, room)), Line::default()];
+                let lines = all.iter().skip(top).take(tall);
+                shown.extend(lines.cloned().map(inset));
+                shown.resize(tall + 3, Line::default());
+                shown.extend(hints(&keys, hint("Esc", "go back"), room, 1));
                 shown
             })?;
             let Some(key) = self.key(None)? else {
@@ -1475,8 +1809,8 @@ impl Screen {
             match key.code {
                 KeyCode::Up => top = top.saturating_sub(1),
                 KeyCode::Down => top = (top + 1).min(last),
-                KeyCode::PageUp => top = top.saturating_sub(room),
-                KeyCode::PageDown | KeyCode::Char(' ') => top = (top + room).min(last),
+                KeyCode::PageUp => top = top.saturating_sub(tall),
+                KeyCode::PageDown | KeyCode::Char(' ') => top = (top + tall).min(last),
                 KeyCode::Home => top = 0,
                 KeyCode::End => top = last,
                 KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q') => return Ok(()),
@@ -1545,9 +1879,13 @@ impl Screen {
     }
 
     pub fn follow_root(&mut self, title: &str, root: Root) -> io::Result<Ending> {
+        let (events, first) = self.started(root)?;
+        self.followed(title, events, first)
+    }
+
+    fn started(&mut self, root: Root) -> io::Result<(Events, Option<Event>)> {
         if !privilege::pkexec() {
-            let events = root.run()?;
-            return self.follow(title, events);
+            return Ok((root.run()?, None));
         }
         self.waiting()?;
         let mut events = match root.run() {
@@ -1558,20 +1896,39 @@ impl Screen {
             }
         };
         let first = self.first(&mut events)?;
-        self.followed(title, events, first)
+        Ok((events, first))
     }
 
     fn followed(
         &mut self,
         title: &str,
+        events: Events,
+        first: Option<Event>,
+    ) -> io::Result<Ending> {
+        let (ending, seen) = self.watched(title, events, first)?;
+        let keys = seen.keys();
+        loop {
+            self.paint(PAGE, |area| {
+                seen.lines(title, area, &keys, hint("Enter", "close"))
+            })?;
+            let Some(key) = self.key(None)? else {
+                continue;
+            };
+            match key.code {
+                KeyCode::Enter | KeyCode::Esc => return Ok(ending),
+                KeyCode::Char('l' | 'L') if !seen.log.is_empty() => self.view(title, &seen.log)?,
+                _ => {}
+            }
+        }
+    }
+
+    fn watched(
+        &mut self,
+        title: &str,
         mut events: Events,
         mut first: Option<Event>,
-    ) -> io::Result<Ending> {
-        let mut seen = Following {
-            steps: Vec::new(),
-            progress: None,
-            log: Vec::new(),
-        };
+    ) -> io::Result<(Ending, Following)> {
+        let mut seen = Following::new();
         let mut stopping = false;
         loop {
             let event = match first.take() {
@@ -1605,11 +1962,10 @@ impl Screen {
             if events.ended() {
                 break;
             }
-            let keys = vec![
-                format!("Esc {}", t("stop", &[])),
-                format!("L {}", t("show the log", &[])),
-            ];
-            self.paint(|area| seen.lines(title, area.width as usize, area.height as usize, &keys))?;
+            let keys = seen.keys();
+            self.paint(PAGE, |area| {
+                seen.lines(title, area, &keys, hint("Esc", "stop"))
+            })?;
             if let Some(key) = self.key(Some(Duration::ZERO))? {
                 match key.code {
                     KeyCode::Esc if !stopping => {
@@ -1619,42 +1975,102 @@ impl Screen {
                             events.stop();
                         }
                     }
-                    KeyCode::Char('l' | 'L') => self.view(title, &seen.log)?,
+                    KeyCode::Char('l' | 'L') if !seen.log.is_empty() => {
+                        self.view(title, &seen.log)?
+                    }
                     _ => {}
                 }
             }
         }
         let ending = events.end();
-        let failed = seen
-            .steps
-            .iter()
-            .any(|(status, _)| *status == Some(Status::Fail));
+        seen.progress = None;
+        seen.ended = Some(ending.ok());
         if ending.ok() {
             seen.finish(Status::Pass);
         } else {
+            let mut marks = seen.steps.iter();
+            let failed = marks.any(|step| matches!(step, Step::Mark(Status::Fail, _)));
             seen.finish(Status::Fail);
             if !failed {
-                seen.steps.push((Some(Status::Fail), ending.to_string()));
+                seen.told(Status::Fail, ending.to_string());
             }
         }
         if !ending.errors.is_empty() {
             seen.log.extend(ending.errors.lines().map(String::from));
         }
-        loop {
-            let keys = vec![
-                format!("Enter {}", t("close", &[])),
-                format!("L {}", t("show the log", &[])),
-            ];
-            self.paint(|area| seen.lines(title, area.width as usize, area.height as usize, &keys))?;
-            let Some(key) = self.key(None)? else {
-                continue;
-            };
-            match key.code {
-                KeyCode::Enter | KeyCode::Esc => return Ok(ending),
-                KeyCode::Char('l' | 'L') => self.view(title, &seen.log)?,
-                _ => {}
-            }
+        Ok((ending, seen))
+    }
+}
+
+struct Asking<'a> {
+    title: &'a str,
+    lines: &'a [&'a str],
+    now: &'a str,
+    many: bool,
+    filter: String,
+    top: usize,
+}
+
+fn asked(title: &str, lines: &[&str], room: usize) -> Vec<Drawn> {
+    let text = room.min(TEXT);
+    let title = few(title, text, 4).into_iter();
+    let mut asked: Vec<Drawn> = title.map(|line| inset(bold(line))).collect();
+    asked.push(Line::default());
+    for line in lines {
+        asked.extend(wrapped(line, text).into_iter().map(inset));
+    }
+    if !lines.is_empty() {
+        asked.push(Line::default());
+    }
+    asked
+}
+
+fn written(title: &str, above: &[&str], shown: &str, enter: &str, area: Rect) -> Vec<Drawn> {
+    let (room, height) = (across(area), area.height as usize);
+    let enter = (String::from("Enter"), enter.to_string());
+    let keys = hints(&[enter], hint("Esc", "go back"), room, 1);
+    let mut lines = asked(title, above, room);
+    lines.truncate(height.saturating_sub(1 + keys.len()));
+    let shown = tail(&format!("{shown}_"), room);
+    lines.push(Line::from(format!("> {shown}")));
+    lines.resize(height.saturating_sub(keys.len()), Line::default());
+    lines.extend(keys);
+    lines
+}
+
+impl Asking<'_> {
+    fn lines(&mut self, all: &[&str], cursor: usize, area: Rect) -> Vec<Drawn> {
+        let (room, height) = (across(area), area.height as usize);
+        let mut keys = vec![hint(MOVES, "move"), hint("Enter", "choose")];
+        if self.many {
+            keys.push(hint("Type", "to search"));
         }
+        let leaves = match self.filter.is_empty() {
+            true => hint("Esc", "go back"),
+            false => hint("Esc", "clear"),
+        };
+        let keys = hints(&keys, leaves, room, 1);
+        let mut head = asked(self.title, self.lines, room);
+        if !self.filter.is_empty() {
+            let search = format!("{} ", t("Search:", &[]));
+            let typed = Span::raw(format!("{}_", self.filter));
+            head.push(inset(vec![dim(search), typed]));
+            head.push(Line::default());
+        }
+        let foot = keys.len() + 1;
+        head.truncate(height.saturating_sub(foot + all.len().min(3)).max(1));
+        let left = height.saturating_sub(head.len() + foot).max(1);
+        self.top = follow(self.top, &(cursor..cursor + 1), left, all.len());
+        if all.len() > left {
+            let place = t("%d of %d", &[&cursor, &(all.len() - 1)]);
+            let first = std::mem::take(&mut head[0]).spans;
+            head[0] = with_side(first, &place, EDGE + room);
+        }
+        let items = answers(all, self.now, cursor, room).into_iter();
+        head.extend(items.skip(self.top).take(left));
+        head.resize(height.saturating_sub(keys.len()), Line::default());
+        head.extend(keys);
+        head
     }
 }
 
