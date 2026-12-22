@@ -110,28 +110,26 @@ text > selection {
 }
 
 button {
+  --block: 4px 4px 0 0 var(--ink);
   padding: 8px 16px;
   margin: 0 4px 4px 0;
   border: 2px solid var(--ink);
   background-color: var(--paper);
   color: var(--ink);
-  box-shadow: 4px 4px 0 0 var(--ink);
+  box-shadow: var(--block);
 }
 
 button:hover,
 button.main {
+  --block: 4px 4px 0 0 var(--ink), 1px 1px 0 0 var(--paper);
   background-color: var(--ink);
   color: var(--paper);
-  box-shadow: 1px 1px 0 0 var(--paper), 4px 4px 0 0 var(--ink);
 }
 
 button.main:hover {
+  --block: 4px 4px 0 0 var(--ink);
   background-color: var(--paper);
   color: var(--ink);
-}
-
-button.main:hover:not(:active) {
-  box-shadow: 4px 4px 0 0 var(--ink);
 }
 
 button:active,
