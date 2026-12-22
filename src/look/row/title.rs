@@ -10,7 +10,7 @@ mod imp {
     use gtk::{gdk, glib};
     use gtk4 as gtk;
 
-    use super::{GAP, LINE, Parts, tall};
+    use super::{GAP, LINE, Parts, stand, tall};
 
     #[derive(Default)]
     pub struct Title;
@@ -64,16 +64,19 @@ mod imp {
                 place(&parts.name, [0, 0, width, height]);
                 return;
             }
-            let (mut x, mut top) = (parts.usual + GAP, 0);
-            if parts.fits(width) {
-                place(&parts.name, [0, 0, parts.usual, height]);
-            } else {
-                let high = tall(&parts.name, width);
-                place(&parts.name, [0, 0, width, high]);
-                (x, top) = (0, high + LINE);
-            }
+            let beside = parts.fits(width);
+            let name = if beside { parts.usual } else { width };
+            let high = tall(&parts.name, name);
+            let (mut x, top) = match beside {
+                true => (name + GAP, (height - high) / 2),
+                false => (0, high + LINE),
+            };
+            place(&parts.name, [0, if beside { top } else { 0 }, name, high]);
             for (word, wide) in &parts.words {
-                place(word, [x, top, *wide, height - top]);
+                let own = tall(word, -1);
+                let down = if beside { stand(&parts.name, word) } else { 0 };
+                let y = (top + down).clamp(0, (height - own).max(0));
+                place(word, [x, y, *wide, own]);
                 x += wide + GAP;
             }
         }
@@ -93,6 +96,17 @@ struct Parts {
 
 fn tall(widget: &gtk::Widget, width: i32) -> i32 {
     widget.measure(gtk::Orientation::Vertical, width).1
+}
+
+fn stand(name: &gtk::Widget, word: &gtk::Widget) -> i32 {
+    let [name, word] = [name, word].map(|widget| {
+        let (_, high, _, base) = widget.measure(gtk::Orientation::Vertical, -1);
+        (high, base)
+    });
+    match name.1.min(word.1) < 0 {
+        true => (name.0 - word.0) / 2,
+        false => name.1 - word.1,
+    }
 }
 
 impl Parts {
