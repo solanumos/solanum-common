@@ -44,6 +44,7 @@ impl Weakly<Frame> for Weak {
 
 struct Inner {
     plain: bool,
+    topped: Cell<bool>,
     search: gtk::SearchEntry,
     sidebar: gtk::ListBox,
     side: gtk::Box,
@@ -175,6 +176,7 @@ impl Frame {
             root,
             inner: Rc::new(Inner {
                 plain,
+                topped: Cell::new(false),
                 search,
                 sidebar,
                 side,
@@ -295,6 +297,16 @@ impl Frame {
         } else {
             self.layout();
         }
+        page
+    }
+
+    pub fn top(&self) -> Page {
+        let inner = &self.inner;
+        inner.topped.set(true);
+        let page = self.page("top", "", "");
+        let section = &page.0.section;
+        inner.sections.remove(section);
+        inner.content.insert_child_after(section, Some(&inner.help));
         page
     }
 
@@ -482,10 +494,9 @@ impl Frame {
             } else {
                 inner.plain || page.0.id == current
             };
-            page.0
-                .title
-                .set_visible(inner.plain && !page.0.label.is_empty());
-            let filled = inner.plain || page.0.extras.first_child().is_some();
+            let titled = inner.plain && !inner.topped.get() && !page.0.label.is_empty();
+            page.0.title.set_visible(titled);
+            let filled = page.0.extras.first_child().is_some();
             page.0.extras.set_visible(filled && !searching);
             page.0.section.set_visible(shown);
             lost |= !shown
