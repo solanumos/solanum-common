@@ -20,6 +20,7 @@ pub use layer::{Edge, Layer, layer, reserve};
 pub use marks::{Mark, Tone, dither, hatch};
 pub use pane::Pane;
 pub use row::Row;
+pub use slide::{Slide, Span, Stops};
 
 use gtk::prelude::*;
 use gtk::{gdk, glib};

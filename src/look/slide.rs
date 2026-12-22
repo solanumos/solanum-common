@@ -12,18 +12,18 @@ const GLIDE: f64 = 200_000.0;
 const TURN: f64 = 96.0;
 const HAIR: f64 = 0.5;
 
-pub(super) type Span = (f64, f64);
+pub type Span = (f64, f64);
 
-#[derive(Default)]
-pub(super) struct Stops {
-    pub(super) at: Vec<f64>,
-    pub(super) held: Option<Span>,
+#[derive(Clone, Debug, Default)]
+pub struct Stops {
+    pub at: Vec<f64>,
+    pub held: Option<Span>,
 }
 
-type Found = Rc<dyn Fn() -> Stops>;
+type Found = Rc<dyn Fn(&Slide) -> Stops>;
 
 #[derive(Clone)]
-pub(super) struct Slide(Rc<Inner>);
+pub struct Slide(Rc<Inner>);
 
 pub(super) struct WeakSlide(Weak<Inner>);
 
@@ -56,7 +56,15 @@ fn pressed(widget: &impl IsA<gtk::Widget>) -> bool {
 }
 
 impl Slide {
-    pub(super) fn new(child: &impl IsA<gtk::Widget>, quiet: bool) -> Slide {
+    pub fn new(child: &impl IsA<gtk::Widget>) -> Slide {
+        Slide::build(child, false)
+    }
+
+    pub fn quiet(child: &impl IsA<gtk::Widget>) -> Slide {
+        Slide::build(child, true)
+    }
+
+    fn build(child: &impl IsA<gtk::Widget>, quiet: bool) -> Slide {
         let view = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::External)
@@ -93,19 +101,19 @@ impl Slide {
         WeakSlide(Rc::downgrade(&self.0))
     }
 
-    pub(super) fn widget(&self) -> &gtk::Overlay {
+    pub fn widget(&self) -> &gtk::Overlay {
         &self.0.root
     }
 
-    pub(super) fn view(&self) -> &gtk::ScrolledWindow {
+    pub fn view(&self) -> &gtk::ScrolledWindow {
         &self.0.view
     }
 
-    pub(super) fn stop_at(&self, found: impl Fn() -> Stops + 'static) {
+    pub fn stop_at(&self, found: impl Fn(&Slide) -> Stops + 'static) {
         self.0.stops.replace(Some(Rc::new(found)));
     }
 
-    pub(super) fn span(&self, widget: &impl IsA<gtk::Widget>) -> Option<Span> {
+    pub fn span(&self, widget: &impl IsA<gtk::Widget>) -> Option<Span> {
         let child = &self.0.child;
         let (bounds, whole) = (widget.compute_bounds(child)?, child.compute_bounds(child)?);
         let top = f64::from(bounds.y() - whole.y());
@@ -113,17 +121,17 @@ impl Slide {
         (height > 0.0).then_some((top, top + height))
     }
 
-    pub(super) fn to(&self, value: f64) {
+    pub fn to(&self, value: f64) {
         self.0.halt();
         self.0.along().set_value(value);
     }
 
-    pub(super) fn see(&self, around: Span, own: Span) {
+    pub fn see(&self, around: Span, own: Span) {
         self.0.halt();
         self.0.see(around, own);
     }
 
-    pub(super) fn centre(&self, own: Span) {
+    pub fn centre(&self, own: Span) {
         let along = self.0.along();
         let goal = (own.0 + own.1 - along.page_size()) / 2.0;
         let stops = self.0.stops().at;
@@ -134,7 +142,7 @@ impl Slide {
         self.to(nearest.unwrap_or(goal));
     }
 
-    pub(super) fn touches(&self, own: Span) -> bool {
+    pub fn touches(&self, own: Span) -> bool {
         let along = self.0.along();
         own.1 > along.value() && own.0 < along.value() + along.page_size()
     }
@@ -183,9 +191,13 @@ impl Inner {
         along.upper() - along.page_size()
     }
 
-    fn stops(&self) -> Stops {
+    fn stops(self: &Rc<Self>) -> Stops {
         let found = self.stops.borrow().clone();
-        found.map(|found| found()).unwrap_or_default()
+        let found = found.map(|found| found(&Slide(self.clone())));
+        let mut stops = found.unwrap_or_default();
+        stops.at.push(0.0);
+        stops.at.sort_by(f64::total_cmp);
+        stops
     }
 
     fn wait(self: &Rc<Self>, time: Duration, act: impl FnOnce(&Rc<Inner>) + 'static) {
@@ -234,7 +246,7 @@ impl Inner {
         });
     }
 
-    fn mend(&self) {
+    fn mend(self: &Rc<Self>) {
         self.bar.set_visible(self.most() > HAIR);
         let given = self.child.margin_bottom();
         let most = self.most() - f64::from(given);
@@ -252,7 +264,7 @@ impl Inner {
         }
     }
 
-    fn goal(&self) -> Option<f64> {
+    fn goal(self: &Rc<Self>) -> Option<f64> {
         let along = self.along();
         let (value, page) = (along.value(), along.page_size());
         if value <= HAIR || value >= self.most() - HAIR {
@@ -274,7 +286,7 @@ impl Inner {
         Some(if up { *below } else { *above })
     }
 
-    fn see(&self, around: Span, own: Span) {
+    fn see(self: &Rc<Self>, around: Span, own: Span) {
         let along = self.along();
         let (value, page) = (along.value(), along.page_size());
         if page < HAIR {
@@ -300,7 +312,7 @@ impl Inner {
         along.set_value(goal);
     }
 
-    fn turn(&self, by: f64) -> bool {
+    fn turn(self: &Rc<Self>, by: f64) -> bool {
         if self.most() <= HAIR {
             return false;
         }

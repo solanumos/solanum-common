@@ -40,7 +40,7 @@ impl Frame {
         let Some(sheet) = &self.inner.sheet else {
             return Stops::default();
         };
-        let mut at = vec![0.0];
+        let mut at = Vec::new();
         for row in self.shown() {
             let own = sheet.span(&row).filter(|_| !row.heads());
             at.extend(self.above(&row));
@@ -52,7 +52,6 @@ impl Frame {
             let parts = std::iter::successors(first, |part| part.next_sibling());
             at.extend(parts.filter_map(|part| Some(sheet.span(&part)?.0 - NEAR)));
         }
-        at.sort_by(f64::total_cmp);
         let held = self.held().and_then(|row| sheet.span(&row));
         Stops { at, held }
     }

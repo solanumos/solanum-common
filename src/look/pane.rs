@@ -5,6 +5,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk4 as gtk;
 
+use super::Weakly;
 use super::slide::{Slide, Span, Stops, WeakSlide};
 
 const NEAR: f64 = 8.0;
@@ -33,18 +34,28 @@ impl Weak {
     }
 }
 
+fn stops(slide: &Slide, list: &gtk::ListBox) -> Stops {
+    let mut at = Vec::new();
+    for row in (0..).map_while(|index| list.row_at_index(index)) {
+        let own = slide.span(&row).filter(|(top, _)| *top > NEAR);
+        let group = row.header().and_then(|header| slide.span(&header));
+        at.extend(group.map(|(top, _)| top + NEAR));
+        at.extend(own.map(|(top, _)| top));
+    }
+    let held = list.selected_row().and_then(|row| slide.span(&row));
+    Stops { at, held }
+}
+
 impl Pane {
     pub fn new(list: &gtk::ListBox) -> Pane {
         let pane = Pane {
-            slide: Slide::new(list, true),
+            slide: Slide::quiet(list),
             list: list.clone(),
             stepping: Rc::default(),
         };
-        let weak = pane.downgrade();
-        pane.slide.stop_at(move || {
-            let pane = weak.upgrade();
-            pane.map_or_else(Stops::default, |pane| pane.stops())
-        });
+        let weak = list.downgrade();
+        pane.slide
+            .stop_at(move |slide| weak.with(|list| stops(slide, &list)));
         let stepping = pane.stepping.clone();
         list.connect_move_cursor(move |_, _, _, _, _| stepping.set(true));
         pane
@@ -56,20 +67,6 @@ impl Pane {
             list: self.list.downgrade(),
             stepping: self.stepping.clone(),
         }
-    }
-
-    fn stops(&self) -> Stops {
-        let (slide, list) = (&self.slide, &self.list);
-        let mut at = vec![0.0];
-        for row in (0..).map_while(|index| list.row_at_index(index)) {
-            let own = slide.span(&row).filter(|(top, _)| *top > NEAR);
-            let group = row.header().and_then(|header| slide.span(&header));
-            at.extend(group.map(|(top, _)| top + NEAR));
-            at.extend(own.map(|(top, _)| top));
-        }
-        at.sort_by(f64::total_cmp);
-        let held = list.selected_row().and_then(|row| slide.span(&row));
-        Stops { at, held }
     }
 
     pub fn widget(&self) -> &gtk::Overlay {

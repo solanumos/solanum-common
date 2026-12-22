@@ -148,7 +148,7 @@ impl Frame {
         sections.append(&empty);
         let hints = Hints::new();
         hints.widget().set_visible(!plain);
-        let sheet = (!plain).then(|| Slide::new(&middle(&sections, "column"), false));
+        let sheet = (!plain).then(|| Slide::new(&middle(&sections, "column")));
         if let Some(sheet) = &sheet {
             let words = gtk::Box::new(gtk::Orientation::Vertical, 0);
             words.append(&title);
@@ -221,7 +221,7 @@ impl Frame {
         let inner = &self.inner;
         if let Some(sheet) = &inner.sheet {
             let frame = self.weak();
-            sheet.stop_at(move || frame.with(|frame| frame.stops()));
+            sheet.stop_at(move |_| frame.with(|frame| frame.stops()));
         }
         for view in [&inner.room, inner.pane.view()] {
             let frame = self.weak();
