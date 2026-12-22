@@ -24,6 +24,7 @@ use crate::words::t;
 
 const LABEL: usize = 34;
 const ACROSS: usize = 76;
+const FAR: usize = 100;
 const FEW: usize = 8;
 const JUMP: usize = 10;
 const TICK: Duration = Duration::from_millis(100);
@@ -142,7 +143,7 @@ impl Status {
             "PASS" => Some(Status::Pass),
             "FAIL" => Some(Status::Fail),
             "WARN" => Some(Status::Warn),
-            "SKIP" => Some(Status::NotRun),
+            "SKIP" | "--" => Some(Status::NotRun),
             _ => None,
         }
     }
@@ -345,7 +346,7 @@ fn bar(done: u64, total: u64) -> String {
         done.min(total) * 100 / total
     };
     format!(
-        "{}{} {percent:>3} %",
+        "{}{} {percent:>3}%",
         full.repeat(filled as usize),
         empty.repeat((BAR - filled) as usize)
     )
@@ -463,16 +464,22 @@ impl Row {
         self.selectable() && found(&self.words, filter)
     }
 
+    fn name(&self) -> String {
+        let tag = self.status.map(|status| format!("{} ", status.tag()));
+        tag.unwrap_or_default() + &self.label
+    }
+
     fn shown(&self) -> String {
         match &self.kind {
-            Kind::Toggle => t(if self.value == "yes" { "On" } else { "Off" }, &[]),
+            Kind::Toggle if self.value == "yes" => format!("{} {}", lit().0, t("On", &[])),
+            Kind::Toggle => format!("{} {}", lit().1, t("Off", &[])),
             Kind::Choice(choices) => format!("‹ {} ›", named(choices, &self.value)),
             Kind::Slider { min, max, .. } => {
                 let reading = awk::text(awk::value(&self.value));
-                let reading = if self.unit.is_empty() {
-                    reading
-                } else {
-                    format!("{reading} {}", self.unit)
+                let reading = match self.unit.as_str() {
+                    "" => reading,
+                    "%" => format!("{reading}%"),
+                    unit => format!("{reading} {unit}"),
                 };
                 let span = (max - min).max(f64::EPSILON);
                 let filled = ((awk::value(&self.value) - min) / span * 10.0)
@@ -487,6 +494,7 @@ impl Row {
             }
             Kind::Button => format!("[ {} ]", self.value),
             Kind::Heading | Kind::Arrange(_) => String::new(),
+            Kind::Time | Kind::Text if self.value.is_empty() => t("Not set", &[]),
             Kind::Time | Kind::Text | Kind::Note => self.value.clone(),
         }
     }
@@ -851,24 +859,27 @@ impl Page {
         row.told(row.value.clone())
     }
 
-    fn lines(&self, at: usize, focused: bool, width: usize) -> Vec<Line<'static>> {
+    fn edge(&self) -> usize {
+        let buttons = self.rows.iter();
+        let buttons = buttons.filter(|row| matches!(row.kind, Kind::Button));
+        let long = buttons.map(|row| wide(&row.name()) + 1 + wide(&row.shown()));
+        long.max().unwrap_or(0).clamp(ACROSS, FAR)
+    }
+
+    fn lines(&self, at: usize, focused: bool, width: usize, edge: usize) -> Vec<Line<'static>> {
         let row = &self.rows[at];
         if let Kind::Heading = row.kind {
             return vec![Line::from(bold(cut(&row.label, width)))];
         }
-        let mark = row
-            .status
-            .map(|status| format!("{} ", status.tag()))
-            .unwrap_or_default();
         let value = match (&self.draft, focused) {
             (Some(draft), true) => tail(&format!("{draft}_"), width.saturating_sub(3) / 2),
             _ => row.shown(),
         };
-        let label = format!("{mark}{}", row.label);
+        let label = row.name();
         let room = width.saturating_sub(3);
         let text = match &row.kind {
             _ if value.is_empty() => cut(&label, room),
-            Kind::Button => columns(&label, &value, room.min(ACROSS), true),
+            Kind::Button => columns(&label, &value, room.min(edge), true),
             _ => columns(&label, &value, room, false),
         };
         let flip = focused || row.status == Some(Status::Fail);
@@ -998,9 +1009,10 @@ impl Page {
         }
         let mut lines = vec![Line::from(title), Line::default()];
         let mut used = 0;
+        let edge = self.edge();
         for (index, at) in shown.iter().enumerate().skip(self.top) {
             let focused = Some(*at) == current && index == self.cursor;
-            for line in self.lines(*at, focused, width) {
+            for line in self.lines(*at, focused, width, edge) {
                 if used < room {
                     lines.push(line);
                     used += 1;
