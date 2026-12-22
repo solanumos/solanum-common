@@ -91,11 +91,8 @@ impl Frame {
     }
 
     fn rows(&self) -> Vec<Row> {
-        let pages = self.inner.pages.borrow();
-        let shown = pages.iter().filter(|page| page.0.section.get_visible());
-        let rows = shown.flat_map(|page| page.rows());
-        rows.filter(|row| row.get_visible() && row.is_child_visible())
-            .filter(|row| row.is_sensitive() && row.is_focusable())
+        let rows = self.shown().into_iter();
+        rows.filter(|row| row.is_sensitive() && row.is_focusable())
             .collect()
     }
 
@@ -103,8 +100,14 @@ impl Frame {
         let rows = self.rows();
         let at = rows.iter().position(|each| each == row);
         let next = at.and_then(|at| at.checked_add_signed(direction as isize));
-        next.and_then(|next| rows.get(next))
-            .is_some_and(|next| next.grab_focus())
+        self.stepped();
+        let moved = next
+            .and_then(|next| rows.get(next))
+            .is_some_and(|next| next.grab_focus());
+        if !moved {
+            self.see(row, true);
+        }
+        moved
     }
 
     pub(super) fn enter_rows(&self) -> bool {
@@ -255,6 +258,9 @@ impl Frame {
                 frame.with(|frame| {
                     frame.retell();
                     frame.recover();
+                    if let Some(row) = frame.held() {
+                        frame.see(&row, frame.inner.stepping.get());
+                    }
                 });
             });
             let frame = self.weak();
@@ -275,7 +281,7 @@ impl Frame {
                 if !frame.reach() {
                     frame.enter_rows();
                 }
-                frame.reveal();
+                frame.inner.pane.middle();
                 frame.retell();
             });
         });

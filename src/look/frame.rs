@@ -2,6 +2,7 @@ mod heading;
 mod hints;
 mod keys;
 mod page;
+mod sight;
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak as Gone};
@@ -14,8 +15,10 @@ pub use heading::Heading;
 pub(super) use heading::Place;
 pub use page::{Page, WeakPage};
 
+use super::pane::Pane;
 use super::room::{column, middle};
 use super::row::Row;
+use super::slide::Slide;
 use super::{Heard, Hint, Hints, Weakly, caption};
 use crate::words::t;
 
@@ -44,7 +47,8 @@ struct Inner {
     search: gtk::SearchEntry,
     sidebar: gtk::ListBox,
     side: gtk::Box,
-    pages_view: gtk::ScrolledWindow,
+    pane: Pane,
+    sheet: Option<Slide>,
     pages_button: gtk::Button,
     page_name: gtk::Label,
     content: gtk::Box,
@@ -68,6 +72,7 @@ struct Inner {
     goal: glib::WeakRef<Row>,
     watched: Cell<bool>,
     started: Cell<bool>,
+    stepping: Cell<bool>,
 }
 
 fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
@@ -111,7 +116,7 @@ impl Frame {
         let side = gtk::Box::new(gtk::Orientation::Vertical, 0);
         side.add_css_class("sidebar");
         side.set_size_request(SIDE, -1);
-        let pages_view = scrolled(&sidebar);
+        let pane = Pane::new(&sidebar);
         let page_name = gtk::Label::new(None);
         let chosen = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         chosen.append(&page_name);
@@ -130,7 +135,7 @@ impl Frame {
         } else {
             side.append(&search);
             side.append(&pages_button);
-            side.append(&pages_view);
+            side.append(pane.widget());
             root.append(&side);
         }
         let (title, help, empty) = (
@@ -143,17 +148,18 @@ impl Frame {
         sections.append(&empty);
         let hints = Hints::new();
         hints.widget().set_visible(!plain);
-        if plain {
-            content.append(&title);
-            content.append(&help);
-            content.append(&scrolled(&sections));
-        } else {
+        let sheet = (!plain).then(|| Slide::new(&middle(&sections, "column"), false));
+        if let Some(sheet) = &sheet {
             let words = gtk::Box::new(gtk::Orientation::Vertical, 0);
             words.append(&title);
             words.append(&help);
             hints.centre();
             content.append(&middle(&words, "top"));
-            content.append(&scrolled(&middle(&sections, "column")));
+            content.append(sheet.widget());
+        } else {
+            content.append(&title);
+            content.append(&help);
+            content.append(&scrolled(&sections));
         }
         content.append(hints.widget());
         let room = gtk::ScrolledWindow::builder()
@@ -172,7 +178,8 @@ impl Frame {
                 search,
                 sidebar,
                 side,
-                pages_view,
+                pane,
+                sheet,
                 pages_button,
                 page_name,
                 content,
@@ -196,6 +203,7 @@ impl Frame {
                 goal: glib::WeakRef::new(),
                 watched: Cell::new(false),
                 started: Cell::new(false),
+                stepping: Cell::new(false),
             }),
         };
         frame.wire();
@@ -211,7 +219,11 @@ impl Frame {
         let kept = self.inner.clone();
         self.root.connect_destroy(move |_| kept.end());
         let inner = &self.inner;
-        for view in [&inner.room, &inner.pages_view] {
+        if let Some(sheet) = &inner.sheet {
+            let frame = self.weak();
+            sheet.stop_at(move || frame.with(|frame| frame.stops()));
+        }
+        for view in [&inner.room, inner.pane.view()] {
             let frame = self.weak();
             view.hadjustment()
                 .connect_changed(move |_| frame.with(|frame| frame.refit()));
@@ -271,6 +283,10 @@ impl Frame {
         let group = inner.group.borrow().clone();
         let query = inner.query.clone();
         let page = Page::new(self.weak(), [id, label, help, &group], query, inner.plain);
+        let frame = self.weak();
+        page.0.list.connect_move_cursor(move |_, _, _, _, _| {
+            frame.with(|frame| frame.stepped());
+        });
         inner.sections.append(&page.0.section);
         inner.pages.borrow_mut().push(page.clone());
         inner.sidebar.append(&page.0.entry);
@@ -304,7 +320,10 @@ impl Frame {
             inner.sidebar.select_row(Some(&page.0.entry));
         }
         self.layout();
-        self.reveal();
+        if let Some(sheet) = inner.sheet.as_ref().filter(|_| changed) {
+            sheet.to(0.0);
+        }
+        inner.pane.follow();
         let picked = inner.picked.borrow().clone();
         if let (true, Some(picked)) = (changed, picked) {
             picked(id);
@@ -354,7 +373,11 @@ impl Frame {
     fn reach(&self) -> bool {
         let goal = self.inner.goal.upgrade();
         self.inner.goal.set(None);
-        goal.is_some_and(|row| row.grab_focus())
+        goal.is_some_and(|row| {
+            let there = row.grab_focus();
+            self.see(&row, true);
+            there
+        })
     }
 
     fn head(&self, entry: &gtk::ListBoxRow, before: Option<&gtk::ListBoxRow>) {
@@ -387,6 +410,7 @@ impl Frame {
         let inner = &self.inner;
         let query = inner.search.text().trim().to_lowercase();
         if inner.asked.replace(query.clone()) != query {
+            inner.sheet.iter().for_each(|sheet| sheet.to(0.0));
             let searched = inner.searched.borrow().clone();
             if let Some(searched) = searched {
                 searched(&query);
@@ -490,24 +514,6 @@ impl Frame {
             self.enter_rows();
         }
     }
-
-    fn reveal(&self) {
-        let (list, view) = (&self.inner.sidebar, &self.inner.pages_view);
-        let (list, view) = (list.downgrade(), view.downgrade());
-        glib::idle_add_local_once(move || {
-            let (Some(list), Some(view)) = (list.upgrade(), view.upgrade()) else {
-                return;
-            };
-            let bounds = list
-                .selected_row()
-                .and_then(|entry| entry.compute_bounds(&list));
-            if let Some(bounds) = bounds {
-                let (top, height) = (f64::from(bounds.y()), f64::from(bounds.height()));
-                view.vadjustment()
-                    .clamp_page(top - height, top + 2.0 * height);
-            }
-        });
-    }
 }
 
 impl Frame {
@@ -564,9 +570,9 @@ impl Frame {
             self.root.remove_css_class("narrow");
         }
         inner.pages_button.set_visible(wanted);
-        inner.pages_view.set_visible(!wanted);
+        inner.pane.widget().set_visible(!wanted);
         inner.room.set_visible(true);
-        self.reveal();
+        inner.pane.middle();
     }
 
     fn narrow(&self) -> bool {
@@ -574,7 +580,7 @@ impl Frame {
     }
 
     fn listed(&self) -> bool {
-        self.narrow() && self.inner.pages_view.get_visible()
+        self.narrow() && self.inner.pane.widget().get_visible()
     }
 
     fn list_pages(&self, listed: bool) {
@@ -582,11 +588,11 @@ impl Frame {
             return;
         }
         let inner = &self.inner;
-        inner.pages_view.set_visible(listed);
+        inner.pane.widget().set_visible(listed);
         inner.room.set_visible(!listed);
         if listed {
             self.to_sidebar();
-            self.reveal();
+            inner.pane.middle();
         } else {
             self.enter_rows();
         }

@@ -474,6 +474,16 @@ impl Row {
         self.state().heads.get()
     }
 
+    pub(super) fn crown(&self) -> Option<gtk::Widget> {
+        if self.heads() {
+            return Some(self.state().name.clone().upcast());
+        }
+        let header = self
+            .header()
+            .filter(|header| header.has_css_class("heading"));
+        header.and_then(|header| header.first_child())
+    }
+
     pub(super) fn head(&self) {
         self.state().heads.set(true);
         self.add_css_class("heading");

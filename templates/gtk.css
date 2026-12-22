@@ -527,6 +527,24 @@ scrollbar.horizontal slider {
   min-height: 4px;
 }
 
+scrollbar.edge {
+  padding: 0;
+}
+
+scrollbar.edge slider {
+  margin: 0 8px 0 4px;
+  background-color: {{ line }};
+}
+
+scrollbar.edge.moving slider,
+scrollbar.edge:hover slider {
+  background-color: {{ fg-2 }};
+}
+
+scrollbar.edge.quiet:not(.moving) {
+  opacity: 0;
+}
+
 undershoot.top {
   box-shadow: inset 0 1px 0 0 {{ line }};
 }
@@ -535,7 +553,9 @@ undershoot.bottom {
   box-shadow: inset 0 -1px 0 0 {{ line }};
 }
 
-box.frame:not(.plain) > scrolledwindow box.content undershoot.bottom {
+box.frame:not(.plain) > scrolledwindow box.content undershoot.bottom,
+box.paged > box.sidebar undershoot.top,
+box.paged > box.sidebar undershoot.bottom {
   box-shadow: none;
 }
 

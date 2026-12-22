@@ -4,8 +4,10 @@ mod frame;
 mod hints;
 mod layer;
 mod marks;
+mod pane;
 mod room;
 mod row;
+mod slide;
 
 use std::sync::OnceLock;
 
@@ -16,6 +18,7 @@ pub use gtk4_layer_shell as layer_shell;
 pub use hints::Hints;
 pub use layer::{Edge, Layer, layer, reserve};
 pub use marks::{Mark, Tone, dither, hatch};
+pub use pane::Pane;
 pub use row::Row;
 
 use gtk::prelude::*;

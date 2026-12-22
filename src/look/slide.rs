@@ -1,0 +1,362 @@
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use std::time::Duration;
+
+use gtk::prelude::*;
+use gtk::{gdk, glib};
+use gtk4 as gtk;
+
+const STILL: Duration = Duration::from_millis(150);
+const SEEN: Duration = Duration::from_millis(600);
+const GLIDE: f64 = 200_000.0;
+const TURN: f64 = 96.0;
+const HAIR: f64 = 0.5;
+
+pub(super) type Span = (f64, f64);
+
+#[derive(Default)]
+pub(super) struct Stops {
+    pub(super) at: Vec<f64>,
+    pub(super) held: Option<Span>,
+}
+
+type Found = Rc<dyn Fn() -> Stops>;
+
+#[derive(Clone)]
+pub(super) struct Slide(Rc<Inner>);
+
+pub(super) struct WeakSlide(Weak<Inner>);
+
+impl WeakSlide {
+    pub(super) fn upgrade(&self) -> Option<Slide> {
+        self.0.upgrade().map(Slide)
+    }
+}
+
+struct Inner {
+    root: gtk::Overlay,
+    view: gtk::ScrolledWindow,
+    bar: gtk::Scrollbar,
+    child: gtk::Widget,
+    quiet: bool,
+    stops: RefCell<Option<Found>>,
+    waits: RefCell<Option<glib::SourceId>>,
+    glides: RefCell<Option<gtk::TickCallbackId>>,
+    mending: Cell<bool>,
+    turned: Cell<f64>,
+}
+
+fn pressed(widget: &impl IsA<gtk::Widget>) -> bool {
+    let seat = widget.display().default_seat();
+    let pointer = seat.and_then(|seat| seat.pointer());
+    pointer.is_some_and(|pointer| {
+        let held = pointer.modifier_state();
+        held.contains(gdk::ModifierType::BUTTON1_MASK)
+    })
+}
+
+impl Slide {
+    pub(super) fn new(child: &impl IsA<gtk::Widget>, quiet: bool) -> Slide {
+        let view = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::External)
+            .vexpand(true)
+            .child(child)
+            .build();
+        let bar = gtk::Scrollbar::new(gtk::Orientation::Vertical, Some(&view.vadjustment()));
+        bar.add_css_class("edge");
+        bar.set_halign(gtk::Align::End);
+        bar.set_visible(false);
+        if quiet {
+            bar.add_css_class("quiet");
+            bar.set_can_target(false);
+        }
+        let root = gtk::Overlay::builder().child(&view).vexpand(true).build();
+        root.add_overlay(&bar);
+        let slide = Slide(Rc::new(Inner {
+            root,
+            view,
+            bar,
+            child: child.clone().upcast(),
+            quiet,
+            stops: RefCell::default(),
+            waits: RefCell::default(),
+            glides: RefCell::default(),
+            mending: Cell::new(false),
+            turned: Cell::new(0.0),
+        }));
+        slide.listen();
+        slide
+    }
+
+    pub(super) fn downgrade(&self) -> WeakSlide {
+        WeakSlide(Rc::downgrade(&self.0))
+    }
+
+    pub(super) fn widget(&self) -> &gtk::Overlay {
+        &self.0.root
+    }
+
+    pub(super) fn view(&self) -> &gtk::ScrolledWindow {
+        &self.0.view
+    }
+
+    pub(super) fn stop_at(&self, found: impl Fn() -> Stops + 'static) {
+        self.0.stops.replace(Some(Rc::new(found)));
+    }
+
+    pub(super) fn span(&self, widget: &impl IsA<gtk::Widget>) -> Option<Span> {
+        let child = &self.0.child;
+        let (bounds, whole) = (widget.compute_bounds(child)?, child.compute_bounds(child)?);
+        let top = f64::from(bounds.y() - whole.y());
+        let height = f64::from(bounds.height());
+        (height > 0.0).then_some((top, top + height))
+    }
+
+    pub(super) fn to(&self, value: f64) {
+        self.0.halt();
+        self.0.along().set_value(value);
+    }
+
+    pub(super) fn see(&self, around: Span, own: Span) {
+        self.0.halt();
+        self.0.see(around, own);
+    }
+
+    pub(super) fn centre(&self, own: Span) {
+        let along = self.0.along();
+        let goal = (own.0 + own.1 - along.page_size()) / 2.0;
+        let stops = self.0.stops().at;
+        let nearest = stops.into_iter().min_by(|one, other| {
+            let away = |stop: &f64| (stop - goal).abs();
+            away(one).total_cmp(&away(other))
+        });
+        self.to(nearest.unwrap_or(goal));
+    }
+
+    pub(super) fn touches(&self, own: Span) -> bool {
+        let along = self.0.along();
+        own.1 > along.value() && own.0 < along.value() + along.page_size()
+    }
+
+    fn listen(&self) {
+        let along = self.0.along();
+        let weak = Rc::downgrade(&self.0);
+        along.connect_value_changed(move |_| with(&weak, Inner::stirred));
+        let weak = Rc::downgrade(&self.0);
+        along.connect_changed(move |_| with(&weak, Inner::changed));
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&self.0);
+        wheel.connect_scroll(move |wheel, _, by| {
+            let inner = weak.upgrade().filter(|inner| inner.over(wheel));
+            let Some(inner) = inner else {
+                return glib::Propagation::Proceed;
+            };
+            inner.halt();
+            let clicked = wheel.unit() == gdk::ScrollUnit::Wheel;
+            glib::Propagation::from(clicked && inner.turn(by))
+        });
+        self.0.view.add_controller(wheel);
+    }
+}
+
+fn with(weak: &Weak<Inner>, act: impl FnOnce(&Rc<Inner>)) {
+    if let Some(inner) = weak.upgrade() {
+        act(&inner);
+    }
+}
+
+impl Inner {
+    fn along(&self) -> gtk::Adjustment {
+        self.view.vadjustment()
+    }
+
+    fn over(&self, wheel: &gtk::EventControllerScroll) -> bool {
+        let own = self.view.native().and_then(|native| native.surface());
+        let event = wheel.current_event().and_then(|event| event.surface());
+        event == own
+    }
+
+    fn most(&self) -> f64 {
+        let along = self.along();
+        along.upper() - along.page_size()
+    }
+
+    fn stops(&self) -> Stops {
+        let found = self.stops.borrow().clone();
+        found.map(|found| found()).unwrap_or_default()
+    }
+
+    fn wait(self: &Rc<Self>, time: Duration, act: impl FnOnce(&Rc<Inner>) + 'static) {
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(time, move || {
+            with(&weak, |inner| {
+                inner.waits.take();
+                act(inner);
+            });
+        });
+        if let Some(before) = self.waits.replace(Some(id)) {
+            before.remove();
+        }
+    }
+
+    fn stirred(self: &Rc<Self>) {
+        self.bar.add_css_class("moving");
+        self.bar.set_can_target(true);
+        self.wait(STILL, Inner::still);
+    }
+
+    fn still(self: &Rc<Self>) {
+        if pressed(&self.bar) {
+            self.wait(STILL, Inner::still);
+            return;
+        }
+        if let Some(goal) = self.goal() {
+            self.glide(goal);
+        }
+        self.wait(SEEN, |inner| {
+            inner.bar.remove_css_class("moving");
+            inner.bar.set_can_target(!inner.quiet);
+        });
+    }
+
+    fn changed(self: &Rc<Self>) {
+        if self.mending.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            with(&weak, |inner| {
+                inner.mending.set(false);
+                inner.mend();
+            });
+        });
+    }
+
+    fn mend(&self) {
+        self.bar.set_visible(self.most() > HAIR);
+        let given = self.child.margin_bottom();
+        let most = self.most() - f64::from(given);
+        let stops = self.stops().at;
+        let last = stops.into_iter().find(|stop| *stop >= most - HAIR);
+        let wanted = match last {
+            Some(last) if most > HAIR => (last - most).round() as i32,
+            _ => 0,
+        };
+        if wanted != given {
+            self.child.set_margin_bottom(wanted.max(0));
+        } else if self.waits.borrow().is_none() && self.glides.borrow().is_none() {
+            let goal = self.goal().into_iter();
+            goal.for_each(|goal| self.along().set_value(goal));
+        }
+    }
+
+    fn goal(&self) -> Option<f64> {
+        let along = self.along();
+        let (value, page) = (along.value(), along.page_size());
+        if value <= HAIR || value >= self.most() - HAIR {
+            return None;
+        }
+        let stops = self.stops();
+        let below = stops.at.iter().rev().find(|stop| **stop <= value + HAIR)?;
+        let above = stops.at.iter().find(|stop| **stop > value + HAIR)?;
+        if value - below < HAIR || above - below > page / 3.0 {
+            return None;
+        }
+        let up = value - below <= above - value;
+        let up = match stops.held {
+            Some((top, end)) if top >= value - HAIR && end <= value + page + HAIR => {
+                (up || top < *above) && end <= below + page
+            }
+            _ => up,
+        };
+        Some(if up { *below } else { *above })
+    }
+
+    fn see(&self, around: Span, own: Span) {
+        let along = self.along();
+        let (value, page) = (along.value(), along.page_size());
+        if page < HAIR {
+            return;
+        }
+        let around = (around.0, around.1.min(along.upper()));
+        let fits = around.1 - around.0 <= page;
+        let (low, high) = if fits { around } else { own };
+        let stops = self.stops().at;
+        let mut goal = value;
+        if high > goal + page + HAIR {
+            let least = high - page;
+            let next = stops.iter().find(|stop| **stop >= least - HAIR);
+            goal = next.copied().filter(|next| *next <= own.0).unwrap_or(least);
+        }
+        if low < goal - HAIR {
+            let last = stops.iter().rev().find(|stop| **stop <= low + HAIR);
+            goal = last.copied().unwrap_or(low);
+        }
+        if own.1 - own.0 > page && goal > own.0 {
+            goal = own.0;
+        }
+        along.set_value(goal);
+    }
+
+    fn turn(&self, by: f64) -> bool {
+        if self.most() <= HAIR {
+            return false;
+        }
+        let before = self.turned.get();
+        let turned = if before * by < 0.0 { by } else { before + by };
+        let whole = turned.trunc();
+        self.turned.set(turned - whole);
+        if whole == 0.0 {
+            return true;
+        }
+        let along = self.along();
+        let value = along.value();
+        let goal = value + whole * TURN;
+        let stops = self.stops().at.into_iter();
+        let onward = stops.filter(|stop| (stop - value) * whole > HAIR);
+        let nearest = onward.min_by(|one, other| {
+            let away = |stop: &f64| (stop - goal).abs();
+            away(one).total_cmp(&away(other))
+        });
+        let near = nearest.filter(|stop| (stop - value).abs() < along.page_size() / 2.0);
+        along.set_value(near.unwrap_or(goal));
+        true
+    }
+
+    fn halt(&self) {
+        if let Some(gliding) = self.glides.take() {
+            gliding.remove();
+        }
+    }
+
+    fn glide(self: &Rc<Self>, goal: f64) {
+        self.halt();
+        let along = self.along();
+        let moves = gtk::Settings::default().is_none_or(|all| all.is_gtk_enable_animations());
+        if !moves {
+            along.set_value(goal);
+            return;
+        }
+        let (from, began) = (along.value(), Cell::new(None));
+        let weak = Rc::downgrade(self);
+        let id = self.view.add_tick_callback(move |view, clock| {
+            let now = clock.frame_time();
+            let start = began.get().unwrap_or(now);
+            began.set(Some(start));
+            let part = ((now - start) as f64 / GLIDE).min(1.0);
+            let eased = 1.0 - (1.0 - part).powi(5);
+            let next = from + (goal - from) * eased;
+            view.vadjustment().set_value(next.round());
+            if part < 1.0 {
+                return glib::ControlFlow::Continue;
+            }
+            with(&weak, |inner| {
+                inner.glides.take();
+            });
+            glib::ControlFlow::Break
+        });
+        self.glides.replace(Some(id));
+    }
+}
