@@ -837,6 +837,15 @@ box.found {
   margin-top: 1px;
 }
 
+box.mark > label.word {
+  min-width: 42pt;
+}
+
+box.notice > box.mark > label.word,
+list.rows > row box.mark > label.word {
+  min-width: 0;
+}
+
 box.mark.chip {
   min-height: 15pt;
   padding: 0 6px;

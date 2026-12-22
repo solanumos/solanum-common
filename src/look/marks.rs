@@ -36,8 +36,8 @@ fn word(status: Status) -> String {
         Status::Pass => t("Pass", &[]),
         Status::Fail => t("Fail", &[]),
         Status::Warn => t("Warn", &[]),
-        Status::Running => String::from("..."),
-        Status::NotRun => String::from("--"),
+        Status::Running => t("Running", &[]),
+        Status::NotRun => t("Not yet", &[]),
     }
 }
 
@@ -57,7 +57,7 @@ pub(super) fn told(status: Status) -> String {
         Status::Fail => t("Failed", &[]),
         Status::Warn => t("Warning", &[]),
         Status::Running => t("Running", &[]),
-        Status::NotRun => t("Not run", &[]),
+        Status::NotRun => t("Not yet", &[]),
     }
 }
 
@@ -111,7 +111,6 @@ impl Mark {
         pattern.set_valign(gtk::Align::Center);
         let word = gtk::Label::new(None);
         word.add_css_class("word");
-        word.set_width_chars(4);
         word.set_xalign(0.0);
         word.update_state(&[gtk::accessible::State::Hidden(true)]);
         root.append(&pattern);
@@ -151,7 +150,7 @@ impl Mark {
         self.root
             .remove_css_class(class(self.status.replace(status)));
         self.root.add_css_class(class(status));
-        self.word.set_text(&format!("{:<4}", word(status)));
+        self.word.set_text(&word(status));
         self.root
             .update_property(&[gtk::accessible::Property::Label(&told(status))]);
         if status == Status::Running {
