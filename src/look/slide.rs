@@ -56,15 +56,6 @@ struct Inner {
     turned: Cell<f64>,
 }
 
-fn pressed(widget: &impl IsA<gtk::Widget>) -> bool {
-    let seat = widget.display().default_seat();
-    let pointer = seat.and_then(|seat| seat.pointer());
-    pointer.is_some_and(|pointer| {
-        let held = pointer.modifier_state();
-        held.contains(gdk::ModifierType::BUTTON1_MASK)
-    })
-}
-
 impl Slide {
     pub fn new(child: &impl IsA<gtk::Widget>) -> Slide {
         Slide::build(child, false)
@@ -248,7 +239,7 @@ impl Inner {
     }
 
     fn still(self: &Rc<Self>) {
-        if pressed(&self.bar) {
+        if self.bar.state_flags().contains(gtk::StateFlags::ACTIVE) {
             self.wait(STILL, Inner::still);
             return;
         }
