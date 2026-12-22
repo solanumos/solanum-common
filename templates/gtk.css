@@ -309,15 +309,15 @@ scale {
   min-width: 160px;
 }
 
+scale > trough {
+  min-height: 4px;
+  margin: 8px 0;
+}
+
 scale > trough,
 progressbar > trough,
 levelbar > trough {
-  min-height: 4px;
-  background-color: var(--soft);
-}
-
-scale > trough {
-  margin: 8px 0;
+  box-shadow: inset 0 0 0 1px var(--soft);
 }
 
 scale > trough > highlight,
