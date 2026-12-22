@@ -134,6 +134,7 @@ button:checked {
 button:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
+  box-shadow: none;
 }
 
 button:disabled {
@@ -360,25 +361,55 @@ calendar > grid > label:selected {
   color: var(--paper);
 }
 
-dropdown > button {
+button.name,
+menubutton.add > button,
+dropdown > button,
+list.rows > row button {
+  min-height: 20px;
   margin: 0;
   padding: 4px 8px;
   border: none;
   background-color: transparent;
   color: inherit;
   box-shadow: inset 0 0 0 1px var(--soft);
-}
-
-dropdown > button:hover,
-dropdown > button:active,
-dropdown > button:checked {
-  background-color: transparent;
-  color: inherit;
-  box-shadow: inset 0 0 0 1px var(--ink);
   transform: none;
 }
 
-dropdown arrow {
+list.rows > row button:hover,
+list.rows > row button:active {
+  background-color: var(--ink);
+  color: var(--paper);
+  box-shadow: none;
+}
+
+button.name:hover,
+menubutton.add > button:hover,
+menubutton.add > button:checked,
+dropdown > button:hover,
+dropdown > button:active,
+dropdown > button:checked,
+list.rows > row button.name:hover,
+list.rows > row menubutton.add > button:hover,
+list.rows > row menubutton.add > button:checked,
+list.rows > row dropdown > button:hover,
+list.rows > row dropdown > button:active,
+list.rows > row dropdown > button:checked {
+  background-color: transparent;
+  color: inherit;
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+
+button.name:disabled,
+menubutton.add > button:disabled,
+dropdown > button:disabled,
+list.rows > row button:disabled {
+  background-color: transparent;
+  color: var(--soft);
+  box-shadow: inset 0 0 0 1px {{ line }};
+}
+
+dropdown arrow,
+menubutton.add arrow {
   -gtk-icon-source: -gtk-icontheme("pan-down-symbolic");
   -gtk-icon-size: 12px;
   min-width: 12px;
@@ -531,21 +562,6 @@ list.rows > row:disabled box.control label {
 
 box.lines label.heading {
   min-width: 64px;
-}
-
-button.name,
-menubutton.add > button {
-  margin: 0;
-  padding: 4px 8px;
-  border: 1px solid var(--soft);
-  background-color: transparent;
-  color: inherit;
-  box-shadow: none;
-  transform: none;
-}
-
-menubutton.add > button {
-  border-style: dashed;
 }
 
 button.name > label {
