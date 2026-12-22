@@ -54,14 +54,14 @@ impl Frame {
         if inner.plain {
             let pairs = match (&row, own) {
                 (_, Some(own)) => own,
-                (Some(row), None) if typing => row.hints(true),
-                (Some(row), None) => [said(&[("Up Down", "move")]), row.hints(false)].concat(),
+                (Some(row), None) => row.hints(typing),
+                (None, None) if searching => said(&[("Down", "results"), ("Esc", "clear")]),
                 (None, None) => Vec::new(),
             };
+            let strip = inner.hints.widget();
+            let kept = strip.get_visible() && !self.rows().is_empty();
+            strip.set_visible(!pairs.is_empty() || kept);
             self.tell(&pairs, &[]);
-            if !pairs.is_empty() {
-                inner.hints.widget().set_visible(true);
-            }
             return;
         }
         let pairs = match (&row, own) {

@@ -92,7 +92,7 @@ impl Frame {
         }
     }
 
-    fn rows(&self) -> Vec<Row> {
+    pub(super) fn rows(&self) -> Vec<Row> {
         let rows = self.shown().into_iter();
         rows.filter(|row| row.is_sensitive() && row.is_focusable())
             .collect()
@@ -169,8 +169,8 @@ impl Frame {
                 let last = frame.inner.last.upgrade();
                 let gone = last.filter(|row| !frame.rows().contains(row));
                 let near = gone.and_then(|row| frame.nearest(&row));
-                if near.is_none_or(|row| !row.grab_focus()) {
-                    frame.enter_rows();
+                if near.is_none_or(|row| !row.grab_focus()) && !frame.enter_rows() {
+                    frame.retell();
                 }
             });
         });
