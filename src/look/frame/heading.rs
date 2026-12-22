@@ -202,12 +202,11 @@ pub(super) fn head(row: &Row, before: Option<&Row>, among: Option<&str>) {
         (Some(text), Some(page)) => format!("{page} / {text}"),
         (text, page) => text.or(page).unwrap_or_default().to_string(),
     };
+    let whose = mine.whose();
     let group = mine.group.as_ref().filter(|_| among.is_none());
-    let (help, whose) = group.map_or(("", ""), |group| {
-        (group.help.as_str(), group.whose.as_str())
-    });
+    let help = group.map_or("", |group| group.help.as_str());
     let headed = among.is_none() && mine.headed();
-    let name = [&text, help, whose, &before.is_some().to_string()].join("\n");
+    let name = [&text, help, &whose, &before.is_some().to_string()].join("\n");
     let kept = row.header().is_some_and(|head| head.widget_name() == name);
     if kept && !headed {
         return;
@@ -215,7 +214,7 @@ pub(super) fn head(row: &Row, before: Option<&Row>, among: Option<&str>) {
     let header = if headed || text.is_empty() {
         gap(headed && row.heads())
     } else {
-        told(&text, help, whose)
+        told(&text, help, &whose)
     };
     if before.is_none() {
         header.add_css_class("first");
