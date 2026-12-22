@@ -165,7 +165,7 @@ spinbutton:disabled {
 }
 
 entry > text > placeholder {
-  color: {{ fg-2 }};
+  color: var(--soft);
 }
 
 entry > image {

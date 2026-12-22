@@ -180,8 +180,18 @@ impl Row {
         let entry = gtk::Entry::builder()
             .width_chars(12)
             .max_width_chars(24)
+            .placeholder_text(t("Not set", &[]))
             .build();
         Row::field(label, Kind::Text, value, &entry)
+    }
+
+    pub fn hint(self, words: &str) -> Row {
+        self.with(|field: &Field| {
+            if let Some(entry) = field.field.downcast_ref::<gtk::Entry>() {
+                entry.set_placeholder_text(Some(words));
+            }
+        });
+        self
     }
 
     pub fn password(label: &str) -> Row {
