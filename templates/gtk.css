@@ -15,7 +15,7 @@ window {
   background-color: {{ bg }};
   color: {{ fg }};
   font-family: "{{ body }}", sans-serif;
-  font-size: {{ body-size }}px;
+  font-size: {{ body-size_pt }}pt;
 }
 
 window.layer.overlay {
@@ -49,7 +49,7 @@ window.layer.dock {
 
 label.title {
   font-family: "{{ display }}", monospace;
-  font-size: {{ display-size-large }}px;
+  font-size: {{ display-size-large_pt }}pt;
 }
 
 label.heading,
@@ -57,7 +57,7 @@ label.key,
 label.word,
 button > label {
   font-family: "{{ display }}", monospace;
-  font-size: {{ display-size }}px;
+  font-size: {{ display-size_pt }}pt;
   text-transform: uppercase;
   letter-spacing: 1px;
 }
@@ -72,7 +72,7 @@ label.word.whose {
 
 label.code {
   font-family: "{{ code }}", monospace;
-  font-size: {{ code-size }}px;
+  font-size: {{ code-size_pt }}pt;
 }
 
 label.figures,
@@ -550,7 +550,7 @@ menubutton.add > button {
 
 button.name > label {
   font-family: "{{ body }}", sans-serif;
-  font-size: {{ body-size }}px;
+  font-size: {{ body-size_pt }}pt;
   text-transform: none;
   letter-spacing: 0;
 }
