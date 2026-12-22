@@ -55,6 +55,8 @@ trait Control {
     }
 
     fn dress(&self) {}
+
+    fn slim(&self, _row: &Row, _text: &gtk::Widget) {}
 }
 
 mod imp {
@@ -522,6 +524,11 @@ impl Row {
         state.name.set_attributes(Some(&whole));
         state.help.set_max_width_chars(1);
         state.help.set_halign(gtk::Align::Fill);
+        let title = state.name.parent();
+        if let Some(text) = title.and_then(|title| title.parent()) {
+            text.add_css_class("text");
+            state.control.slim(self, &text);
+        }
     }
 
     fn boxes(&self) -> Option<[gtk::Box; 3]> {

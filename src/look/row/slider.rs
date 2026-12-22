@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 use gtk::prelude::*;
@@ -16,6 +16,7 @@ struct Slider {
     scale: gtk::Scale,
     reading: gtk::Label,
     unit: RefCell<String>,
+    least: Cell<usize>,
     settle: RefCell<Option<glib::SourceId>>,
 }
 
@@ -39,7 +40,7 @@ impl Slider {
         let range = self.scale.adjustment();
         let widest = [range.lower(), range.upper()].map(|end| self.shown(end).chars().count());
         self.reading
-            .set_width_chars(widest[0].max(widest[1]).max(READING) as i32);
+            .set_width_chars(widest[0].max(widest[1]).max(self.least.get()) as i32);
         self.reading.set_text(&self.shown(self.snapped()));
     }
 
@@ -111,6 +112,17 @@ impl Control for Slider {
     fn sentence(&self) -> i32 {
         BESIDE
     }
+
+    fn slim(&self, row: &Row, text: &gtk::Widget) {
+        let name = &row.state().name;
+        name.set_max_width_chars(1);
+        name.set_wrap(false);
+        name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        text.set_hexpand(false);
+        self.scale.set_hexpand(true);
+        self.least.set(0);
+        self.read();
+    }
 }
 
 impl Row {
@@ -128,6 +140,7 @@ impl Row {
             scale: scale.clone(),
             reading: reading.clone(),
             unit: RefCell::default(),
+            least: Cell::new(READING),
             settle: RefCell::default(),
         };
         slider.read();
