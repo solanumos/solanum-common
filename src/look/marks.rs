@@ -73,13 +73,42 @@ fn lit(status: Status, x: i32, y: i32, phase: i32) -> bool {
 }
 
 #[derive(Clone)]
+struct Beat {
+    status: Rc<Cell<Status>>,
+    phase: Rc<Cell<i32>>,
+    ticking: Rc<Cell<bool>>,
+}
+
+impl Beat {
+    fn goes(&self, area: &gtk::DrawingArea) -> bool {
+        area.is_mapped() && self.status.get() == Status::Running
+    }
+
+    fn start(&self, area: &gtk::DrawingArea) {
+        let moves = gtk::Settings::default().is_none_or(|all| all.is_gtk_enable_animations());
+        if !moves || !self.goes(area) || self.ticking.replace(true) {
+            return;
+        }
+        let (beat, area) = (self.clone(), area.downgrade());
+        glib::timeout_add_local(TICK, move || {
+            let area = area.upgrade().filter(|area| beat.goes(area));
+            let Some(area) = area else {
+                beat.ticking.set(false);
+                return glib::ControlFlow::Break;
+            };
+            beat.phase.set(1 - beat.phase.get());
+            area.queue_draw();
+            glib::ControlFlow::Continue
+        });
+    }
+}
+
+#[derive(Clone)]
 pub struct Mark {
     root: gtk::Box,
     pattern: gtk::DrawingArea,
     word: gtk::Label,
-    status: Rc<Cell<Status>>,
-    phase: Rc<Cell<i32>>,
-    ticking: Rc<Cell<bool>>,
+    beat: Beat,
 }
 
 fn paint(area: &gtk::DrawingArea, cr: &cairo::Context) {
@@ -119,22 +148,26 @@ impl Mark {
             root,
             pattern,
             word,
-            status: Rc::new(Cell::new(status)),
-            phase: Rc::default(),
-            ticking: Rc::default(),
+            beat: Beat {
+                status: Rc::new(Cell::new(status)),
+                phase: Rc::default(),
+                ticking: Rc::default(),
+            },
         };
-        let (shown, phase) = (mark.status.clone(), mark.phase.clone());
+        let beat = mark.beat.clone();
         mark.pattern.set_draw_func(move |area, cr, _, _| {
             paint(area, cr);
             for y in 0..SIZE {
                 for x in 0..SIZE {
-                    if lit(shown.get(), x, y, phase.get()) {
+                    if lit(beat.status.get(), x, y, beat.phase.get()) {
                         cr.rectangle(x.into(), y.into(), 1.0, 1.0);
                     }
                 }
             }
             cr.fill().ok();
         });
+        let beat = mark.beat.clone();
+        mark.pattern.connect_map(move |area| beat.start(area));
         mark.set(status);
         mark
     }
@@ -148,46 +181,17 @@ impl Mark {
 
     pub fn set(&self, status: Status) {
         self.root
-            .remove_css_class(class(self.status.replace(status)));
+            .remove_css_class(class(self.beat.status.replace(status)));
         self.root.add_css_class(class(status));
         self.word.set_text(&word(status));
         self.root
             .update_property(&[gtk::accessible::Property::Label(&told(status))]);
-        if status == Status::Running {
-            self.tick();
-        }
+        self.beat.start(&self.pattern);
         self.pattern.queue_draw();
     }
 
-    fn tick(&self) {
-        let moving =
-            gtk::Settings::default().is_none_or(|settings| settings.is_gtk_enable_animations());
-        if !moving || self.ticking.replace(true) {
-            return;
-        }
-        let (status, phase, ticking) = (
-            self.status.clone(),
-            self.phase.clone(),
-            self.ticking.clone(),
-        );
-        let area = self.pattern.downgrade();
-        glib::timeout_add_local(TICK, move || {
-            match area.upgrade().filter(|_| status.get() == Status::Running) {
-                Some(area) => {
-                    phase.set(1 - phase.get());
-                    area.queue_draw();
-                    glib::ControlFlow::Continue
-                }
-                None => {
-                    ticking.set(false);
-                    glib::ControlFlow::Break
-                }
-            }
-        });
-    }
-
     pub fn status(&self) -> Status {
-        self.status.get()
+        self.beat.status.get()
     }
 
     pub fn widget(&self) -> &gtk::Box {
