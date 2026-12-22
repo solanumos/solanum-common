@@ -911,7 +911,7 @@ impl Page {
             let time = self
                 .current()
                 .is_some_and(|at| matches!(self.rows[at].kind, Kind::Time));
-            let mut keys = vec![pair("Enter", "saves"), pair("Esc", "cancels")];
+            let mut keys = vec![pair("Enter", "save"), pair("Esc", "cancel")];
             if time {
                 keys.insert(0, pair("Up Down", "15 minutes"));
             }
@@ -919,20 +919,21 @@ impl Page {
         }
         let mut keys = match self.current().map(|at| &self.rows[at]) {
             Some(row) => match &row.kind {
-                Kind::Toggle => vec![pair("Space", "flips")],
-                Kind::Choice(_) => vec![pair("Left Right", "change"), pair("Enter", "chooses")],
+                Kind::Toggle if self.searching => vec![pair("Enter", "flip")],
+                Kind::Toggle => vec![pair("Space", "flip")],
+                Kind::Choice(_) => vec![pair("Left Right", "change"), pair("Enter", "choose")],
                 Kind::Slider { .. } => vec![pair("Left Right", "change")],
-                Kind::Time | Kind::Text => vec![pair("Enter", "edits")],
+                Kind::Time | Kind::Text => vec![pair("Enter", "edit")],
                 Kind::Button => vec![format!("Enter {}", row.value.to_lowercase())],
                 Kind::Arrange(_)
                     if self.at >= parts(&row.value)[self.line.min(LINES - 1)].len() =>
                 {
-                    vec![pair("Left Right", "move"), pair("Enter", "adds one")]
+                    vec![pair("Left Right", "move"), pair("Enter", "add one")]
                 }
                 Kind::Arrange(_) => vec![
                     pair("Left Right", "move"),
                     pair("Shift Arrows", "move it"),
-                    pair("Delete", "takes it off"),
+                    pair("Delete", "take it off"),
                 ],
                 Kind::Heading | Kind::Note => Vec::new(),
             },
@@ -1398,16 +1399,17 @@ impl Screen {
             let mut all = vec![back.as_str()];
             all.extend(items.iter().copied().filter(|item| found(item, &filter)));
             cursor = cursor.min(all.len() - 1);
-            let keys = vec![
-                format!("{} {}", "Up Down", t("move", &[])),
-                format!("Enter {}", t("picks", &[])),
-                t("Type to search", &[]),
-                if filter.is_empty() {
-                    format!("Esc {}", t("goes back", &[]))
-                } else {
-                    format!("Esc {}", t("clears the search", &[]))
-                },
+            let mut keys = vec![
+                format!("Up Down {}", t("move", &[])),
+                format!("Enter {}", t("choose", &[])),
             ];
+            if items.len() >= FEW {
+                keys.push(t("Type to search", &[]));
+            }
+            keys.push(match filter.is_empty() {
+                true => format!("Esc {}", t("go back", &[])),
+                false => format!("Esc {}", t("clear", &[])),
+            });
             self.paint(|area| {
                 let width = area.width as usize;
                 let height = area.height as usize;
@@ -1462,6 +1464,7 @@ impl Screen {
                 }
                 KeyCode::Enter if cursor == 0 => return Ok(None),
                 KeyCode::Enter => return Ok(Some(all[cursor].to_string())),
+                _ if items.len() < FEW => {}
                 _ => {
                     if let Some(letter) = typed(&key) {
                         filter.push(letter);
@@ -1563,8 +1566,8 @@ impl Screen {
             let last = all.len().saturating_sub(room);
             top = top.min(last);
             let keys = vec![
-                format!("{} {}", "Up Down", t("scroll", &[])),
-                format!("Enter Esc {}", t("close", &[])),
+                format!("Up Down {}", t("scroll", &[])),
+                format!("Esc {}", t("go back", &[])),
             ];
             self.paint(|_| {
                 let mut shown = vec![Line::from(bold(cut(title, width))), Line::default()];
@@ -1715,8 +1718,8 @@ impl Screen {
                 break;
             }
             let keys = vec![
-                format!("Esc {}", t("stops", &[])),
-                format!("L {}", t("shows the log", &[])),
+                format!("Esc {}", t("stop", &[])),
+                format!("L {}", t("show the log", &[])),
             ];
             self.paint(|area| seen.lines(title, area.width as usize, area.height as usize, &keys))?;
             if let Some(key) = self.key(Some(Duration::ZERO))? {
@@ -1751,8 +1754,8 @@ impl Screen {
         }
         loop {
             let keys = vec![
-                format!("Enter {}", t("closes", &[])),
-                format!("L {}", t("shows the log", &[])),
+                format!("Enter {}", t("close", &[])),
+                format!("L {}", t("show the log", &[])),
             ];
             self.paint(|area| seen.lines(title, area.width as usize, area.height as usize, &keys))?;
             let Some(key) = self.key(None)? else {
