@@ -8,6 +8,7 @@ use super::{BESIDE, Control, Row};
 use crate::look::{Hint, Weakly, across, caption, said};
 
 const LONGEST: i32 = 20;
+const LEAST: i32 = 12;
 
 struct Choice {
     menu: gtk::DropDown,
@@ -64,6 +65,12 @@ impl Choice {
             .collect();
         self.fill(&pairs, Some(value));
     }
+
+    fn show(&self, short: &gtk::SignalListItemFactory) {
+        let whole = self.menu.factory();
+        self.menu.set_list_factory(whole.as_ref());
+        self.menu.set_factory(Some(short));
+    }
 }
 
 impl Control for Choice {
@@ -117,31 +124,43 @@ impl Control for Choice {
     }
 
     fn dress(&self) {
-        let whole = self.menu.factory();
-        self.menu.set_list_factory(whole.as_ref());
-        self.menu.set_factory(Some(&cut()));
+        self.show(&cut(false));
+    }
+
+    fn slim(&self, _: &Row, _: &gtk::Widget) {
+        self.show(&cut(true));
     }
 }
 
-fn cut() -> gtk::SignalListItemFactory {
+fn cut(roomy: bool) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, item| {
+    factory.connect_setup(move |_, item| {
         let label = caption("", "choice");
         label.set_wrap(false);
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        label.set_max_width_chars(LONGEST);
+        label.set_max_width_chars(if roomy { -1 } else { LONGEST });
         if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
             item.set_child(Some(&label));
         }
     });
-    factory.connect_bind(|_, item| {
+    factory.connect_bind(move |_, item| {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
             return;
         };
         let words = item.item().and_downcast::<gtk::StringObject>();
         let label = item.child().and_downcast::<gtk::Label>();
         if let (Some(words), Some(label)) = (words, label) {
-            label.set_text(&words.string());
+            let words = words.string();
+            if roomy {
+                let long = words.chars().count() > LONGEST as usize;
+                let (cut, least) = match long {
+                    true => (gtk::pango::EllipsizeMode::End, LEAST),
+                    false => (gtk::pango::EllipsizeMode::None, -1),
+                };
+                label.set_ellipsize(cut);
+                label.set_width_chars(least);
+            }
+            label.set_text(&words);
         }
     });
     factory
