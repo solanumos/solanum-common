@@ -20,6 +20,9 @@ const SECRETS: [&str; 8] = [
 ];
 const MODHEX: &[u8] = b"cbdefghijklnrtuv";
 const HIDDEN: &str = "(hidden)";
+const UNREAD: &str = "failed printing to ";
+const CLOSED: &str = "Broken pipe";
+const READER_LEFT: i32 = 141;
 
 static STARTED: OnceLock<String> = OnceLock::new();
 static JOURNALED: AtomicBool = AtomicBool::new(false);
@@ -50,7 +53,20 @@ fn identifier(name: &str) -> String {
     }
 }
 
+fn end_with_the_reader() {
+    let told = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |why| {
+        let words = why.payload().downcast_ref::<String>();
+        let closed = words.is_some_and(|words| words.starts_with(UNREAD) && words.contains(CLOSED));
+        if closed {
+            std::process::exit(READER_LEFT);
+        }
+        told(why);
+    }));
+}
+
 fn install(name: &str) -> String {
+    end_with_the_reader();
     let name = identifier(name);
     let journal = if Path::new(JOURNAL).exists() {
         JournalLog::new().ok()
