@@ -478,6 +478,15 @@ list.rows > row:focus-within {
   background-color: {{ accent }};
 }
 
+list.rows > row.note:focus-within:not(.critical) {
+  --ink: {{ fg }};
+  --paper: {{ bg }};
+  --soft: {{ fg-2 }};
+  background-color: transparent;
+  color: {{ fg }};
+  box-shadow: inset 0 0 0 2px {{ fg }};
+}
+
 list.rows > row.critical:focus-within {
   outline: 2px solid {{ bg }};
   outline-offset: -4px;

@@ -115,7 +115,11 @@ impl Frame {
         let rows = self.rows();
         match last.filter(|row| rows.contains(row)) {
             Some(row) => row.grab_focus(),
-            None => rows.first().is_some_and(|row| row.grab_focus()),
+            None => rows
+                .iter()
+                .find(|row| row.is_activatable())
+                .or(rows.first())
+                .is_some_and(|row| row.grab_focus()),
         }
     }
 
@@ -220,6 +224,10 @@ impl Frame {
         glib::idle_add_local_once(move || {
             frame.with(|frame| {
                 frame.inner.started.set(true);
+                let last = frame.inner.last.upgrade();
+                if last.is_some_and(|row| !row.is_activatable()) {
+                    frame.inner.last.set(None);
+                }
                 if !frame.reach() {
                     frame.enter_rows();
                 }
