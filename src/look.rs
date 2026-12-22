@@ -10,7 +10,7 @@ mod row;
 use std::sync::OnceLock;
 
 pub use dialog::{choose, confirm, input, input_as, password, password_as};
-pub use frame::{Frame, Page, SIDE, WeakPage};
+pub use frame::{Frame, Heading, Page, SIDE, WeakPage};
 pub use gtk4 as gtk;
 pub use gtk4_layer_shell as layer_shell;
 pub use hints::Hints;

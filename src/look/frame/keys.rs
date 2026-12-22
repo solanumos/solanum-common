@@ -94,7 +94,8 @@ impl Frame {
         let pages = self.inner.pages.borrow();
         let shown = pages.iter().filter(|page| page.0.section.get_visible());
         let rows = shown.flat_map(|page| page.rows());
-        rows.filter(|row| row.get_visible() && row.is_child_visible() && row.is_sensitive())
+        rows.filter(|row| row.get_visible() && row.is_child_visible())
+            .filter(|row| row.is_sensitive() && row.is_focusable())
             .collect()
     }
 

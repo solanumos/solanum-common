@@ -15,7 +15,7 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 
-use super::frame::{Page, WeakPage};
+use super::frame::{Page, Place, WeakPage};
 use super::marks::{Mark, told};
 use super::{Heard, Hint, Weakly, caption, put, said};
 use crate::log;
@@ -103,7 +103,8 @@ struct State {
     value: RefCell<String>,
     changed: RefCell<Option<Heard>>,
     words: RefCell<String>,
-    heading: RefCell<Option<Rc<str>>>,
+    place: RefCell<Place>,
+    heads: Cell<bool>,
     dressed: Cell<bool>,
     page: RefCell<WeakPage>,
     check: OnceCell<gtk::CheckButton>,
@@ -176,7 +177,8 @@ impl Row {
             value: RefCell::new(value),
             changed: RefCell::default(),
             words: RefCell::new(label.to_lowercase()),
-            heading: RefCell::default(),
+            place: RefCell::default(),
+            heads: Cell::new(false),
             dressed: Cell::new(false),
             page: RefCell::default(),
             check: OnceCell::new(),
@@ -365,14 +367,21 @@ impl Row {
     fn describe(&self) {
         let state = self.state();
         let shown = state.mark.widget().get_visible();
-        let mut said = shown
-            .then(|| told(state.mark.status()))
-            .into_iter()
-            .collect::<Vec<_>>();
-        let words = [&state.tag, &state.whose, &state.beside].map(|label| label.text().to_string());
+        let status = shown.then(|| told(state.mark.status()));
+        let mut said = status.into_iter().collect::<Vec<_>>();
+        let [tag, own, beside] =
+            [&state.tag, &state.whose, &state.beside].map(|label| label.text().to_string());
+        let whose = match own.is_empty() {
+            true => state.place.borrow().whose(),
+            false => own,
+        };
+        let press = match state.heads.get() {
+            true => state.control.spoken(&self.value()),
+            false => String::new(),
+        };
         let help = state.help.text().to_string();
-        let words = words.into_iter().chain([state.control.told(), help]);
-        said.extend(words.filter(|text| !text.is_empty()));
+        let words = [press, tag, whose, beside, state.control.told(), help];
+        said.extend(words.into_iter().filter(|text| !text.is_empty()));
         self.update_property(&[gtk::accessible::Property::Description(&said.join(". "))]);
     }
 
@@ -440,13 +449,24 @@ impl Row {
             .all(|word| all.contains(word.as_str()) || page.contains(word.as_str()))
     }
 
-    pub(super) fn heading(&self) -> Option<Rc<str>> {
-        self.state().heading.borrow().clone()
+    pub(super) fn placed(&self) -> Place {
+        self.state().place.borrow().clone()
     }
 
-    pub(super) fn place(&self, page: WeakPage, heading: Option<Rc<str>>) {
+    pub(super) fn place(&self, page: WeakPage, place: Place) {
         self.state().page.replace(page);
-        self.state().heading.replace(heading);
+        self.state().place.replace(place);
+        self.describe();
+    }
+
+    pub(super) fn heads(&self) -> bool {
+        self.state().heads.get()
+    }
+
+    pub(super) fn head(&self) {
+        self.state().heads.set(true);
+        self.add_css_class("heading");
+        self.set_focusable(self.is_activatable());
     }
 
     pub(super) fn dress(&self) {
@@ -475,6 +495,17 @@ impl Row {
         state.help.set_halign(gtk::Align::Fill);
         state.help.set_max_width_chars(-1);
         line.set_layout_manager(Some(line::Line::new(state.control.sentence())));
+        let ends = [&state.whose, &state.beside].map(|label| label.parent());
+        let [Some(title), Some(right)] = ends.map(|parent| parent.and_downcast::<gtk::Box>())
+        else {
+            return;
+        };
+        if state.heads.get() {
+            state.name.set_hexpand(true);
+            title.remove(&state.whose);
+            state.whose.set_valign(gtk::Align::Center);
+            right.prepend(&state.whose);
+        }
     }
 
     pub(super) fn release(&self) {

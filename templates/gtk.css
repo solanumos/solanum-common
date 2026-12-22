@@ -740,6 +740,10 @@ box.column > box.sections {
   padding: 0;
 }
 
+box.paged box.extras {
+  margin: 8px 16px 0;
+}
+
 box.paged list.rows > row {
   padding: 0 16px;
   box-shadow: none;
@@ -761,6 +765,12 @@ box.paged list.rows > row box.text {
   margin: 1px 0 3px;
 }
 
+box.paged list.rows > row label.label,
+box.paged list.rows > row label.help,
+box.paged list.rows > box.heading label.help {
+  line-height: 15pt;
+}
+
 box.paged list.rows > row box.text box.mark + label.word {
   margin-left: 8px;
 }
@@ -768,6 +778,47 @@ box.paged list.rows > row box.text box.mark + label.word {
 box.paged:not(.tight) list.rows > row box.control > dropdown > button,
 box.paged:not(.tight) list.rows > row box.control > entry {
   min-width: 150pt;
+}
+
+box.paged list.rows > box.gap,
+box.paged list.rows > box.heading {
+  padding: 32px 16px 0;
+  min-height: 0;
+}
+
+box.paged list.rows > box.heading {
+  padding-bottom: 8px;
+}
+
+box.paged list.rows > box.gap.close {
+  padding-top: 20px;
+}
+
+box.paged list.rows > box.first {
+  padding-top: 12px;
+}
+
+box.paged list.rows > box.gap.close.first {
+  padding-top: 0;
+}
+
+box.paged list.rows > box.heading label.heading,
+box.paged list.rows > box.heading label.word {
+  line-height: 12pt;
+}
+
+box.paged:not(.searching) list.rows > row.heading label.label {
+  font-family: "{{ display }}", monospace;
+  font-size: {{ display-size_pt }}pt;
+  font-weight: 400;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  line-height: 12pt;
+  color: var(--soft);
+}
+
+box.paged:not(.searching) list.rows > row.heading box.text {
+  margin: 4px 0;
 }
 
 box.hints {

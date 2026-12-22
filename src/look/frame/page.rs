@@ -5,6 +5,7 @@ use gtk::prelude::*;
 use gtk4 as gtk;
 
 use super::Weak;
+use super::heading::{Heading, Place, head};
 use crate::look::row::Row;
 use crate::look::{Weakly, caption};
 
@@ -25,7 +26,7 @@ pub(super) struct Sheet {
     pub(super) title: gtk::Label,
     pub(super) list: gtk::ListBox,
     pub(super) extras: gtk::Box,
-    next: RefCell<Option<Rc<str>>>,
+    next: RefCell<Place>,
     later: RefCell<Option<Later>>,
     plain: bool,
     frame: Weak,
@@ -34,6 +35,24 @@ pub(super) struct Sheet {
 struct Later {
     words: String,
     build: Box<dyn FnOnce(&Page)>,
+}
+
+fn above(row: &Row, before: Option<&Row>) {
+    let mine = row.placed();
+    let first = before.is_none_or(|before| !mine.same(&before.placed()));
+    match mine.text().filter(|_| !mine.headed()) {
+        _ if !first => row.set_header(gtk::Widget::NONE),
+        Some(text) => match row.header().and_downcast::<gtk::Label>() {
+            Some(header) => header.set_text(text),
+            None => row.set_header(Some(&caption(text, "heading"))),
+        },
+        None if before.is_some() => {
+            let gap = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            gap.add_css_class("gap");
+            row.set_header(Some(&gap));
+        }
+        None => row.set_header(gtk::Widget::NONE),
+    }
 }
 
 impl Page {
@@ -60,31 +79,16 @@ impl Page {
         });
         let (asked, page_label) = (query.clone(), label.to_string());
         list.set_header_func(move |row, before| {
-            let heading = |row: &gtk::ListBoxRow| row.downcast_ref::<Row>().and_then(Row::heading);
-            let mine = heading(row);
-            let first = before.is_none_or(|before| match (&mine, heading(before)) {
-                (Some(mine), Some(other)) => !Rc::ptr_eq(mine, &other),
-                (mine, other) => mine.is_some() != other.is_some(),
-            });
-            let among = !plain && !asked.borrow().is_empty();
-            let text = match (mine, among) {
-                (Some(mine), true) => Some(format!("{page_label} / {mine}")),
-                (None, true) => Some(page_label.clone()),
-                (mine, false) => mine.map(|mine| mine.to_string()),
+            let Some(row) = row.downcast_ref::<Row>() else {
+                return;
             };
-            match text {
-                _ if !first => row.set_header(gtk::Widget::NONE),
-                Some(text) => match row.header().and_downcast::<gtk::Label>() {
-                    Some(header) => header.set_text(&text),
-                    None => row.set_header(Some(&caption(&text, "heading"))),
-                },
-                None if before.is_some() => {
-                    let gap = gtk::Box::new(gtk::Orientation::Vertical, 0);
-                    gap.add_css_class("gap");
-                    row.set_header(Some(&gap));
-                }
-                None => row.set_header(gtk::Widget::NONE),
+            let before = before.and_then(|before| before.downcast_ref::<Row>());
+            if plain {
+                above(row, before);
+                return;
             }
+            let among = (!asked.borrow().is_empty()).then_some(page_label.as_str());
+            head(row, before, among);
         });
         let name = label.to_lowercase();
         let page_name = name.clone();
@@ -96,6 +100,7 @@ impl Page {
                     .is_none_or(|row| row.matches(&words, &page_name))
         });
         let extras = gtk::Box::new(gtk::Orientation::Vertical, 16);
+        extras.add_css_class("extras");
         let section = gtk::Box::new(gtk::Orientation::Vertical, 8);
         section.append(&title);
         section.append(&list);
@@ -132,9 +137,9 @@ impl Page {
         self.0.frame.with(|frame| frame.refresh());
     }
 
-    fn settle(&self, row: &Row, heading: Option<Rc<str>>) {
+    fn settle(&self, row: &Row, place: Place) {
         row.set_header(gtk::Widget::NONE);
-        row.place(self.downgrade(), heading);
+        row.place(self.downgrade(), place);
         if !self.0.plain {
             row.dress();
         }
@@ -152,7 +157,7 @@ impl Page {
         if !self.holds(near) {
             return;
         }
-        self.settle(row, near.heading());
+        self.settle(row, near.placed());
         self.0.list.insert(row, near.index() + offset);
         self.0.frame.with(|frame| frame.refresh());
     }
@@ -168,18 +173,22 @@ impl Page {
                 .with(|frame| frame.step(row, 1) || frame.step(row, -1));
         }
         self.0.list.remove(row);
-        row.place(WeakPage::default(), None);
+        row.place(WeakPage::default(), Place::default());
         self.0.frame.with(|frame| frame.refresh());
     }
 
-    pub fn heading(&self, text: &str) {
-        self.0
-            .next
-            .replace((!text.is_empty()).then(|| Rc::from(text)));
+    pub fn heading(&self, heading: impl Into<Heading>) {
+        let (place, row) = heading.into().parts();
+        self.0.next.replace(place);
+        if let Some(row) = row {
+            row.head();
+            self.add(&row);
+        }
     }
 
     pub fn append(&self, widget: &impl IsA<gtk::Widget>) {
         self.0.extras.append(widget);
+        self.0.frame.with(|frame| frame.refresh());
     }
 
     pub fn clear(&self) {

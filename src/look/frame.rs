@@ -1,3 +1,4 @@
+mod heading;
 mod hints;
 mod keys;
 mod page;
@@ -9,6 +10,8 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk4 as gtk;
 
+pub use heading::Heading;
+pub(super) use heading::Place;
 pub use page::{Page, WeakPage};
 
 use super::room::{column, middle};
@@ -135,7 +138,7 @@ impl Frame {
             caption("", "help"),
             caption("", "help"),
         );
-        let sections = gtk::Box::new(gtk::Orientation::Vertical, 24);
+        let sections = gtk::Box::new(gtk::Orientation::Vertical, if plain { 24 } else { 20 });
         sections.add_css_class("sections");
         sections.append(&empty);
         let hints = Hints::new();
@@ -402,6 +405,11 @@ impl Frame {
             page.0.list.invalidate_filter();
         }
         let searching = !query.is_empty();
+        if searching {
+            self.root.add_css_class("searching");
+        } else {
+            self.root.remove_css_class("searching");
+        }
         let page = pages.iter().find(|page| page.0.id == current && !searching);
         if searching {
             inner.title.set_text(&t("Search", &[]));
@@ -453,7 +461,8 @@ impl Frame {
             page.0
                 .title
                 .set_visible(inner.plain && !page.0.label.is_empty());
-            page.0.extras.set_visible(!searching);
+            let filled = inner.plain || page.0.extras.first_child().is_some();
+            page.0.extras.set_visible(filled && !searching);
             page.0.section.set_visible(shown);
             lost |= !shown
                 && focus
