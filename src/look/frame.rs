@@ -69,6 +69,7 @@ struct Inner {
 fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
     let scroll = gtk::ScrolledWindow::new();
     scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+    scroll.set_overlay_scrolling(false);
     scroll.set_vexpand(true);
     scroll.set_child(Some(child));
     scroll

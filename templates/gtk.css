@@ -422,15 +422,39 @@ popover listview image {
   margin-left: 8px;
 }
 
+scrollbar {
+  padding: 0 2px;
+}
+
 scrollbar slider {
   min-width: 4px;
   min-height: 24px;
   background-color: {{ fg-2 }};
 }
 
+scrollbar:hover slider {
+  background-color: {{ fg }};
+}
+
+scrollbar.horizontal {
+  padding: 2px 0;
+}
+
 scrollbar.horizontal slider {
   min-width: 24px;
   min-height: 4px;
+}
+
+undershoot.top {
+  box-shadow: inset 0 1px 0 0 {{ line }};
+}
+
+undershoot.bottom {
+  box-shadow: inset 0 -1px 0 0 {{ line }};
+}
+
+box.frame:not(.plain) > scrolledwindow box.content undershoot.bottom {
+  box-shadow: none;
 }
 
 separator {
