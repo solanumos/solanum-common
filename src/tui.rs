@@ -120,6 +120,7 @@ pub struct Page {
     keys: Vec<(char, String, Pressed)>,
     every: Option<Duration>,
     cursor: usize,
+    moved: bool,
     top: usize,
     filter: String,
     searching: bool,
@@ -612,6 +613,7 @@ impl Page {
             keys: Vec::new(),
             every: None,
             cursor: 0,
+            moved: false,
             top: 0,
             filter: String::new(),
             searching: false,
@@ -661,8 +663,21 @@ impl Page {
     }
 
     fn refill(&mut self) {
+        let held = self.current().map(|at| self.rows[at].label.clone());
         if let Some(fill) = &self.fill {
             self.rows = fill();
+        }
+        self.keep(held);
+    }
+
+    fn keep(&mut self, held: Option<String>) {
+        if let Some(held) = held.filter(|_| self.moved) {
+            let shown = self.shown();
+            let same = shown.iter().enumerate();
+            let same = same.filter(|(_, at)| self.rows[**at].label == held);
+            if let Some((near, _)) = same.min_by_key(|(at, _)| at.abs_diff(self.cursor)) {
+                self.cursor = near;
+            }
         }
         self.settle();
     }
@@ -683,6 +698,10 @@ impl Page {
 
     fn settle(&mut self) {
         let shown = self.shown();
+        if !self.moved {
+            let first = shown.iter().position(|at| self.rows[*at].acts());
+            self.cursor = first.unwrap_or(0);
+        }
         self.cursor = self.cursor.min(shown.len().saturating_sub(1));
         if self.current().is_none() && !self.step(1) {
             self.step(-1);
@@ -727,6 +746,10 @@ impl Page {
                 return done;
             }
         }
+        self.moved |= !matches!(
+            key.code,
+            KeyCode::Char('!'..='~') | KeyCode::Esc | KeyCode::Backspace
+        );
         match key.code {
             KeyCode::Up | KeyCode::BackTab => self.walk(-1, 1),
             KeyCode::Down | KeyCode::Tab => self.walk(1, 1),
@@ -740,8 +763,7 @@ impl Page {
             KeyCode::Backspace if self.filter.is_empty() => self.search(false),
             KeyCode::Backspace => {
                 self.filter.pop();
-                self.cursor = 0;
-                self.settle();
+                self.sought();
             }
             KeyCode::Enter => return self.activate(),
             KeyCode::Char(' ') if !self.searching => return self.space(),
@@ -757,8 +779,7 @@ impl Page {
         } else if self.searching || self.keys.is_empty() {
             self.searching = true;
             self.filter.push(letter);
-            self.cursor = 0;
-            self.settle();
+            self.sought();
         } else if let Some((_, _, pressed)) = self.keys.iter().find(|(each, _, _)| *each == letter)
         {
             return Done::Press(Rc::clone(pressed));
@@ -766,12 +787,18 @@ impl Page {
         Done::Stay
     }
 
+    fn sought(&mut self) {
+        self.moved = false;
+        self.settle();
+    }
+
     fn search(&mut self, on: bool) {
         self.searching = on;
         if !self.filter.is_empty() {
+            let held = self.current().map(|at| self.rows[at].label.clone());
             self.filter.clear();
-            self.cursor = 0;
-            self.settle();
+            self.moved = held.is_some();
+            self.keep(held);
         }
     }
 
