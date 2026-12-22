@@ -389,7 +389,7 @@ impl Frame {
         self.inner.goal.set(None);
         goal.is_some_and(|row| {
             let there = row.grab_focus();
-            self.see(&row, true);
+            self.see(&row);
             there
         })
     }

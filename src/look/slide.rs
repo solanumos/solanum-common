@@ -140,11 +140,17 @@ impl Slide {
     }
 
     pub(super) fn show(&self, around: Span, own: Span) {
+        if self.0.touched() {
+            return;
+        }
         let from = self.0.along().value();
         self.0.place(self.0.sight(from, around, own));
     }
 
     pub fn centre(&self, own: Span) {
+        if self.0.touched() {
+            return;
+        }
         self.0.rest.set(Rest::Middle);
         self.0.place(self.0.middle(own));
     }
@@ -179,7 +185,10 @@ impl Slide {
             .build();
         let weak = Rc::downgrade(&self.0);
         press.connect_pressed(move |_, _, _, _| {
-            with(&weak, |inner| inner.rest.set(Rest::Nowhere));
+            with(&weak, |inner| {
+                inner.rest.set(Rest::Nowhere);
+                inner.halt();
+            });
         });
         self.0.view.add_controller(press);
     }
@@ -200,6 +209,11 @@ impl Inner {
         let own = self.view.native().and_then(|native| native.surface());
         let event = wheel.current_event().and_then(|event| event.surface());
         event == own
+    }
+
+    fn touched(&self) -> bool {
+        let flags = self.root.state_flags();
+        flags.contains(gtk::StateFlags::ACTIVE)
     }
 
     fn most(&self) -> f64 {
@@ -239,7 +253,7 @@ impl Inner {
     }
 
     fn still(self: &Rc<Self>) {
-        if self.bar.state_flags().contains(gtk::StateFlags::ACTIVE) {
+        if self.touched() {
             self.wait(STILL, Inner::still);
             return;
         }
@@ -277,6 +291,10 @@ impl Inner {
         };
         if wanted != given {
             self.child.set_margin_bottom(wanted.max(0));
+            return;
+        }
+        if self.touched() {
+            self.wait(STILL, Inner::still);
             return;
         }
         let still = self.waits.borrow().is_none() && self.glides.borrow().is_none();
@@ -345,6 +363,7 @@ impl Inner {
         }
         if low < goal - HAIR {
             let last = stops.iter().rev().find(|stop| **stop <= low + HAIR);
+            let last = last.filter(|last| high <= **last + page + HAIR);
             goal = last.copied().unwrap_or(low);
         }
         if own.1 - own.0 > page && goal > own.0 {

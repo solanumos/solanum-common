@@ -107,7 +107,7 @@ impl Frame {
             .and_then(|next| rows.get(next))
             .is_some_and(|next| next.grab_focus());
         if !moved {
-            self.see(row, true);
+            self.see(row);
         }
         moved
     }

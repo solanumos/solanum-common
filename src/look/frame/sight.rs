@@ -5,7 +5,7 @@ use gtk4 as gtk;
 use super::Frame;
 use crate::look::Weakly;
 use crate::look::row::Row;
-use crate::look::slide::{Span, Stops};
+use crate::look::slide::{Slide, Span, Stops};
 
 const AIR: f64 = 24.0;
 const NEAR: f64 = 8.0;
@@ -23,11 +23,6 @@ impl Frame {
         self.inner.stepping.set(true);
         let frame = self.weak();
         glib::idle_add_local_once(move || frame.with(|frame| frame.inner.stepping.set(false)));
-    }
-
-    pub(super) fn held(&self) -> Option<Row> {
-        let focus = self.focused()?;
-        focus.ancestor(Row::static_type()).and_downcast::<Row>()
     }
 
     fn above(&self, row: &Row) -> Option<f64> {
@@ -52,33 +47,40 @@ impl Frame {
             let parts = std::iter::successors(first, |part| part.next_sibling());
             at.extend(parts.filter_map(|part| Some(sheet.span(&part)?.0 - NEAR)));
         }
-        let held = self.held().and_then(|row| sheet.span(&row));
+        let held = self.kept(sheet);
         Stops { at, held }
     }
 
+    fn kept(&self, sheet: &Slide) -> Option<Span> {
+        let focus = self.focused()?;
+        if !focus.is_ancestor(&self.inner.sections) {
+            return None;
+        }
+        let low = sheet.view().vadjustment().page_size() / 3.0;
+        let row = focus.ancestor(Row::static_type());
+        let row = row.and_then(|row| sheet.span(&row));
+        let row = row.filter(|(top, end)| end - top <= low);
+        row.or_else(|| sheet.span(&focus))
+    }
+
     pub(super) fn follow(&self) {
-        if let Some(row) = self.held() {
-            self.see(&row, self.inner.stepping.get());
+        let row = self.focused().and_downcast::<Row>();
+        if let Some(row) = row.filter(|_| self.inner.stepping.get()) {
+            self.see(&row);
             return;
         }
-        let focus = self.focused();
-        let focus = focus.filter(|focus| focus.is_ancestor(&self.inner.sections));
-        let sheet = self.inner.sheet.as_ref().zip(focus);
-        let own = sheet.and_then(|(sheet, focus)| Some((sheet, sheet.span(&focus)?)));
+        let sheet = self.inner.sheet.as_ref();
+        let own = sheet.and_then(|sheet| Some((sheet, self.kept(sheet)?)));
         if let Some((sheet, own)) = own {
             sheet.show(own, own);
         }
     }
 
-    pub(super) fn see(&self, row: &Row, around: bool) {
+    pub(super) fn see(&self, row: &Row) {
         let sheet = self.inner.sheet.as_ref();
         let Some((sheet, own)) = sheet.and_then(|sheet| Some((sheet, sheet.span(row)?))) else {
             return;
         };
-        if !around {
-            sheet.show(own, own);
-            return;
-        }
         let rows = self.shown();
         let at = rows.iter().position(|each| each == row);
         let near = |way: isize| -> Option<Span> {
