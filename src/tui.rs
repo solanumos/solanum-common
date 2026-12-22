@@ -1413,6 +1413,13 @@ impl Following {
         }
     }
 
+    fn last(&self) -> Option<(Status, &str)> {
+        self.steps.iter().rev().find_map(|step| match step {
+            Step::Mark(status, text) => Some((*status, text.as_str())),
+            _ => None,
+        })
+    }
+
     fn heard(&mut self, event: &Event) {
         let text = event.text.clone();
         match event.kind {
@@ -1908,6 +1915,15 @@ impl Screen {
     pub fn follow_root(&mut self, title: &str, root: Root) -> io::Result<Ending> {
         let (events, first) = self.started(root)?;
         self.followed(title, events, first)
+    }
+
+    pub fn change(&mut self, title: &str, root: Root) -> io::Result<Ending> {
+        let (events, first) = self.started(root)?;
+        let (ending, seen) = self.watched(title, events, first)?;
+        if let Some((status, text)) = seen.last() {
+            self.told(status, text);
+        }
+        Ok(ending)
     }
 
     fn started(&mut self, root: Root) -> io::Result<(Events, Option<Event>)> {
