@@ -580,9 +580,65 @@ window.dialog > box {
   padding: 24px;
 }
 
+window.quiet > box {
+  opacity: 0.4;
+}
+
 label.question,
 list.rows > row label.label {
   font-weight: 600;
+}
+
+label.question {
+  font-size: calc({{ body-size_pt }}pt + 1.5pt);
+  line-height: 16.5pt;
+}
+
+window.dialog label.rest {
+  margin-top: 8px;
+  color: var(--soft);
+  line-height: 15pt;
+}
+
+window.dialog .field {
+  margin-top: 16px;
+  padding: 6px 8px;
+}
+
+window.dialog box.buttons {
+  margin-top: 24px;
+}
+
+window.dialog box.answers {
+  margin: 16px -16px -8px;
+}
+
+box.answers > button {
+  min-height: 30pt;
+  margin: 0;
+  padding: 0 16px;
+  border: none;
+  background-color: transparent;
+  color: {{ fg }};
+  box-shadow: none;
+  transform: none;
+}
+
+box.answers > button > label {
+  font-family: "{{ body }}", sans-serif;
+  font-size: {{ body-size_pt }}pt;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+box.answers > button:hover {
+  background-color: {{ dim }};
+}
+
+window.dialog box.answers > button:focus {
+  background-color: {{ accent }};
+  color: {{ bg }};
+  outline: none;
 }
 
 list.rows > row {

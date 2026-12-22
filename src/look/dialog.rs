@@ -5,11 +5,14 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 
+use super::room::grown;
 use super::{Weakly, caption};
 use crate::words::t;
 
-const WIDEST: i32 = 56;
-const MANY: usize = 3;
+const WIDE: i32 = 400;
+const EDGES: i32 = 32;
+const INSIDE: i32 = 48;
+const MANY: usize = 4;
 
 type Done = Rc<RefCell<Option<Box<dyn FnOnce(Option<usize>)>>>>;
 
@@ -35,8 +38,64 @@ fn parts(text: &str) -> (&str, &str) {
 
 fn words(text: &str, class: &str) -> gtk::Label {
     let label = caption(text, class);
-    label.set_max_width_chars(WIDEST);
+    label.set_max_width_chars(1);
     label
+}
+
+fn asks(window: &gtk::Window) -> Option<gtk::Window> {
+    let parent = window.transient_for()?;
+    let asking = window.has_css_class("dialog") && window.is_modal();
+    (asking && !parent.has_css_class("layer")).then_some(parent)
+}
+
+fn hush(window: &gtk::Window) {
+    if let Some(parent) = asks(window) {
+        parent.add_css_class("quiet");
+    }
+}
+
+fn speak(window: &gtk::Window) {
+    let Some(parent) = asks(window) else {
+        return;
+    };
+    let others = gtk::Window::list_toplevels().into_iter();
+    let others = others.filter_map(|other| other.downcast::<gtk::Window>().ok());
+    let mut others = others.filter(|other| other != window && other.is_mapped());
+    if !others.any(|other| asks(&other).as_ref() == Some(&parent)) {
+        parent.remove_css_class("quiet");
+    }
+}
+
+pub(super) fn listen() {
+    let windows = gtk::Window::toplevels();
+    windows.connect_items_changed(|windows, at, _, added| {
+        for at in at..at + added {
+            if let Some(window) = windows.item(at).and_downcast::<gtk::Window>() {
+                window.connect_map(hush);
+                window.connect_unmap(speak);
+            }
+        }
+    });
+}
+
+fn wide(parent: &gtk::Window) -> i32 {
+    let (usual, room) = (grown(parent, WIDE), parent.width() - EDGES);
+    if room > 0 { usual.min(room) } else { usual }
+}
+
+fn listed(buttons: &gtk::Box) {
+    buttons.set_orientation(gtk::Orientation::Vertical);
+    buttons.set_halign(gtk::Align::Fill);
+    buttons.set_spacing(0);
+    buttons.add_css_class("answers");
+    let mut button = buttons.first_child();
+    while let Some(each) = button {
+        if let Some(word) = each.first_child().and_downcast::<gtk::Label>() {
+            word.set_xalign(0.0);
+            word.set_wrap(true);
+        }
+        button = each.next_sibling();
+    }
 }
 
 fn answer(done: &Done, window: &gtk::Window, at: Option<usize>) {
@@ -65,23 +124,20 @@ fn ask(
     super::layer::above(parent.as_ref(), &window);
     let done: Done = Rc::new(RefCell::new(Some(Box::new(done))));
     let (question, rest) = parts(text);
-    let said = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    said.append(&words(question, "question"));
+    let wide = wide(parent.as_ref());
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    column.set_size_request(wide, -1);
+    column.append(&words(question, "question"));
     if !rest.is_empty() {
-        said.append(&words(rest, "answer"));
+        column.append(&words(rest, "rest"));
     }
-    let column = gtk::Box::new(gtk::Orientation::Vertical, 16);
-    column.append(&said);
     if let Some(field) = field {
+        field.add_css_class("field");
         column.append(field);
     }
-    let many = answers.words.len() > MANY;
-    let (lined, side) = match many {
-        true => (gtk::Orientation::Vertical, gtk::Align::Fill),
-        false => (gtk::Orientation::Horizontal, gtk::Align::End),
-    };
-    let buttons = gtk::Box::new(lined, 8);
-    buttons.set_halign(side);
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+    buttons.add_css_class("buttons");
+    buttons.set_halign(gtk::Align::End);
     let back = t("Go back", &[]);
     for (at, word) in std::iter::once(back.as_str())
         .chain(answers.words.iter().copied())
@@ -99,6 +155,10 @@ fn ask(
     }
     column.append(&buttons);
     window.set_child(Some(&column));
+    let needed = buttons.measure(gtk::Orientation::Horizontal, -1).1;
+    if answers.words.len() >= MANY || needed > wide - INSIDE {
+        listed(&buttons);
+    }
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let (answered, weak) = (done.clone(), window.downgrade());

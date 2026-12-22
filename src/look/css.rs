@@ -42,6 +42,7 @@ pub(super) fn start(app: &gtk::Application, name: &str) {
     let sheets = Rc::new(sheets);
     reload(&sheets);
     watch(app, sheets);
+    super::dialog::listen();
 }
 
 fn sheet(display: &gdk::Display, name: &str, priority: u32) -> Sheet {
