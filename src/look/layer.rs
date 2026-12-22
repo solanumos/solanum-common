@@ -118,6 +118,7 @@ pub(super) fn above(parent: &gtk::Window, window: &gtk::Window) {
         return;
     }
     window.init_layer_shell();
+    window.add_css_class("layer");
     window.set_namespace(&format!("solanum-{}", super::name()));
     let level = parent.layer();
     window.set_layer(if level == Level::Overlay {

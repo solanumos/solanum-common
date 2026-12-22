@@ -446,7 +446,7 @@ tooltip {
   box-shadow: inset 0 0 0 1px {{ fg-2 }};
 }
 
-window.dialog {
+window.dialog.layer {
   box-shadow: inset 0 0 0 2px {{ fg }};
 }
 
