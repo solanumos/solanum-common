@@ -65,7 +65,8 @@ button > label {
 label.heading,
 label.help,
 label.hint,
-label.detail {
+label.detail,
+label.word.whose {
   color: var(--soft);
 }
 

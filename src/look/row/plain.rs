@@ -33,6 +33,10 @@ impl Control for Note {
     fn hints(&self, _: bool) -> Vec<Hint> {
         Vec::new()
     }
+
+    fn told(&self) -> String {
+        self.0.text().to_string()
+    }
 }
 
 impl Row {
@@ -64,6 +68,7 @@ impl Row {
             &[shown.upcast_ref()],
         );
         row.set_activatable(false);
+        row.describe();
         row
     }
 }

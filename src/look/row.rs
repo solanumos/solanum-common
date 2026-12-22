@@ -21,6 +21,8 @@ use crate::log;
 use crate::status::Status;
 use crate::words::t;
 
+const WIDEST: i32 = 72;
+
 type Marked = Rc<dyn Fn(bool)>;
 
 trait Control {
@@ -39,6 +41,10 @@ trait Control {
     }
 
     fn unit(&self, _unit: &str) {}
+
+    fn told(&self) -> String {
+        String::new()
+    }
 }
 
 mod imp {
@@ -79,7 +85,9 @@ struct State {
     control: Rc<dyn Control>,
     kind: Rc<dyn Any>,
     name: gtk::Label,
+    tag: gtk::Label,
     whose: gtk::Label,
+    beside: gtk::Label,
     help: gtk::Label,
     mark: Mark,
     value: RefCell<String>,
@@ -110,10 +118,18 @@ impl Row {
             .update_state(&[gtk::accessible::State::Hidden(true)]);
         let (name, help) = (caption(label, "label"), caption("", "help"));
         help.set_visible(false);
-        let whose = caption("", "word");
-        whose.set_visible(false);
+        help.set_max_width_chars(WIDEST);
+        help.set_halign(gtk::Align::Start);
+        let [tag, whose] = [(); 2].map(|()| caption("", "word"));
+        for word in [&tag, &whose] {
+            word.set_wrap(false);
+            word.set_visible(false);
+        }
+        whose.add_css_class("whose");
         let title = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         title.append(&name);
+        title.append(mark.widget());
+        title.append(&tag);
         title.append(&whose);
         let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
         text.set_hexpand(true);
@@ -123,11 +139,14 @@ impl Row {
         let right = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         right.add_css_class("control");
         right.set_valign(gtk::Align::Center);
+        let beside = caption("", "detail");
+        beside.set_valign(gtk::Align::Center);
+        beside.set_visible(false);
+        right.append(&beside);
         for widget in widgets {
             right.append(*widget);
         }
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-        line.append(mark.widget());
         line.append(&text);
         line.append(&right);
         let column = gtk::Box::new(gtk::Orientation::Vertical, 16);
@@ -138,7 +157,9 @@ impl Row {
             control: control.clone(),
             kind: control,
             name,
+            tag,
             whose,
+            beside,
             help,
             mark,
             value: RefCell::new(value),
@@ -201,6 +222,21 @@ impl Row {
         help.set_visible(!text.is_empty());
         self.describe();
         self
+    }
+
+    pub fn tag(self, word: &str) -> Row {
+        let tag = &self.state().tag;
+        tag.set_text(word);
+        tag.set_visible(!word.is_empty());
+        self.describe();
+        self
+    }
+
+    pub fn beside(&self, value: &str) {
+        let beside = &self.state().beside;
+        beside.set_text(value);
+        beside.set_visible(!value.is_empty());
+        self.describe();
     }
 
     pub fn whose(self, word: &str) -> Row {
@@ -290,6 +326,7 @@ impl Row {
         match stored {
             Some(stored) => {
                 self.state().value.replace(stored);
+                self.describe();
             }
             None => log::warn(format_args!(
                 "{} keeps {:?}: that isn't a value it takes",
@@ -320,9 +357,10 @@ impl Row {
             .then(|| told(state.mark.status()))
             .into_iter()
             .collect::<Vec<_>>();
-        for label in [&state.whose, &state.help] {
-            said.extend(Some(label.text().to_string()).filter(|text| !text.is_empty()));
-        }
+        let words = [&state.tag, &state.whose, &state.beside].map(|label| label.text().to_string());
+        let help = state.help.text().to_string();
+        let words = words.into_iter().chain([state.control.told(), help]);
+        said.extend(words.filter(|text| !text.is_empty()));
         self.update_property(&[gtk::accessible::Property::Description(&said.join(". "))]);
     }
 
