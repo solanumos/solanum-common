@@ -16,7 +16,7 @@ use gtk4 as gtk;
 
 use super::frame::{Page, WeakPage};
 use super::marks::{Mark, told};
-use super::{Heard, Hint, Weakly, caption, said};
+use super::{Heard, Hint, Weakly, caption, put, said};
 use crate::log;
 use crate::status::Status;
 use crate::words::t;
@@ -197,7 +197,7 @@ impl Row {
 
     pub fn help(self, text: &str) -> Row {
         let help = &self.state().help;
-        help.set_text(text);
+        put(help, text);
         help.set_visible(!text.is_empty());
         self.describe();
         self

@@ -47,6 +47,44 @@ fn caption(text: &str, class: &str) -> gtk::Label {
     label
 }
 
+fn coded(label: &gtk::Label, text: &str) {
+    let mut plain = String::with_capacity(text.len());
+    let list = gtk::pango::AttrList::new();
+    let theme = crate::theme::Theme::current();
+    let family = theme.value("code").unwrap_or("monospace");
+    for (at, part) in text.split('`').enumerate() {
+        let start = plain.len() as u32;
+        plain.push_str(part);
+        if at % 2 == 1 {
+            let mut face = gtk::pango::AttrString::new_family(family);
+            face.set_start_index(start);
+            face.set_end_index(plain.len() as u32);
+            list.insert(face);
+        }
+    }
+    label.set_text(&plain);
+    label.set_attributes(Some(&list));
+}
+
+pub fn put(label: &gtk::Label, text: &str) {
+    if text.matches('`').count() >= 2 {
+        coded(label, text);
+    } else {
+        label.set_attributes(None);
+        label.set_text(text);
+    }
+}
+
+pub fn search() -> gtk::SearchEntry {
+    let search = gtk::SearchEntry::new();
+    search.set_placeholder_text(Some(&t("Type to search", &[])));
+    search.update_property(&[gtk::accessible::Property::Label(&t("Search", &[]))]);
+    if let Some(clear) = search.last_child().and_downcast::<gtk::Image>() {
+        clear.set_icon_name(Some("window-close-symbolic"));
+    }
+    search
+}
+
 fn said(table: &[(&str, &str)]) -> Vec<Hint> {
     table
         .iter()
