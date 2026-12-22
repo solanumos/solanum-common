@@ -56,6 +56,7 @@ mod imp {
             let laid = Laid::new(widget, self.most.get());
             let widths = laid.widths(width);
             let text = laid.text(&widths);
+            let mirrored = widget.direction() == gtk::TextDirection::Rtl;
             let mut x = 0;
             for (part, wide) in laid.parts.iter().zip(widths) {
                 x += part.gap;
@@ -65,7 +66,8 @@ mod imp {
                     (0, height)
                 };
                 let own = part.most.min(wide);
-                let place = gdk::Rectangle::new(x, top, own, high);
+                let at = if mirrored { width - x - own } else { x };
+                let place = gdk::Rectangle::new(at, top, own, high);
                 part.widget.size_allocate(&place, -1);
                 x += wide;
             }

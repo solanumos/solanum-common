@@ -81,8 +81,10 @@ mod imp {
             let whole = width;
             let width = self.inner(widget, width);
             let start = (whole - width) / 2;
-            let place = |widget: &gtk::Widget, [x, y, width, height]: [i32; 4]| {
-                widget.size_allocate(&gdk::Rectangle::new(start + x, y, width, height), -1);
+            let mirrored = widget.direction() == gtk::TextDirection::Rtl;
+            let place = |part: &gtk::Widget, [x, y, wide, high]: [i32; 4]| {
+                let at = if mirrored { width - x - wide } else { x };
+                part.size_allocate(&gdk::Rectangle::new(start + at, y, wide, high), -1);
             };
             if stacked(&pair, width) {
                 let top = tall(own, width);
