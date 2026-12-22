@@ -12,6 +12,7 @@ pub struct Heading {
     text: String,
     help: String,
     whose: String,
+    large: bool,
     row: Option<Row>,
 }
 
@@ -33,13 +34,22 @@ impl Heading {
         self
     }
 
+    pub fn large(mut self) -> Heading {
+        self.large = true;
+        self
+    }
+
     pub(super) fn parts(self) -> (Place, Option<Row>) {
         let named = !self.text.is_empty() || self.row.is_some();
+        if let Some(row) = self.row.as_ref().filter(|_| self.large) {
+            row.add_css_class("large");
+        }
         let group = named.then(|| {
             Rc::new(Group {
                 text: self.text,
                 help: self.help,
                 whose: self.whose,
+                large: self.large,
                 headed: self.row.is_some(),
             })
         });
@@ -77,6 +87,7 @@ pub(in crate::look) struct Group {
     text: String,
     help: String,
     whose: String,
+    large: bool,
     headed: bool,
 }
 
@@ -208,6 +219,9 @@ pub(super) fn head(row: &Row, before: Option<&Row>, among: Option<&str>) {
     };
     if before.is_none() {
         header.add_css_class("first");
+    }
+    if group.is_some_and(|group| group.large) {
+        header.add_css_class("large");
     }
     header.set_widget_name(&name);
     row.set_header(Some(&header));

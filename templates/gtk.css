@@ -932,6 +932,16 @@ box.paged:not(.searching) list.rows > row.heading box.text {
   margin: 4px 0;
 }
 
+box.paged list.rows > box.heading.large label.heading,
+box.paged:not(.searching) list.rows > row.heading.large label.label {
+  margin-bottom: 4px;
+  font-size: {{ display-size-large_pt }}pt;
+  line-height: 21pt;
+  text-transform: none;
+  letter-spacing: 0;
+  color: inherit;
+}
+
 box.found {
   min-width: 54pt;
   margin-top: 1px;
