@@ -10,12 +10,10 @@ impl Frame {
         let pairs = pairs
             .iter()
             .map(|(keys, word)| (keys.to_string(), word.to_string()));
+        let widget = widget.upcast_ref::<gtk::Widget>();
         let mut told = self.inner.told.borrow_mut();
-        told.retain(|(widget, _)| widget.upgrade().is_some());
-        told.push((
-            widget.upcast_ref::<gtk::Widget>().downgrade(),
-            pairs.collect(),
-        ));
+        told.retain(|(told, _)| told.upgrade().is_some_and(|told| told != *widget));
+        told.push((widget.downgrade(), pairs.collect()));
         drop(told);
         self.retell();
     }
