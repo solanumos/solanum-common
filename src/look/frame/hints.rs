@@ -54,7 +54,8 @@ impl Frame {
         if inner.plain {
             let pairs = match (&row, own) {
                 (_, Some(own)) => own,
-                (Some(row), None) => row.hints(typing),
+                (Some(row), None) if typing || inner.slim => row.hints(typing),
+                (Some(row), None) => [said(&[("Up Down", "move")]), row.hints(false)].concat(),
                 (None, None) if searching => said(&[("Down", "results"), ("Esc", "clear")]),
                 (None, None) => Vec::new(),
             };

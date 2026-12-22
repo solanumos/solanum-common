@@ -44,6 +44,7 @@ impl Weakly<Frame> for Weak {
 
 struct Inner {
     plain: bool,
+    slim: bool,
     topped: Cell<bool>,
     search: gtk::SearchEntry,
     sidebar: gtk::ListBox,
@@ -93,14 +94,18 @@ impl Default for Frame {
 
 impl Frame {
     pub fn new() -> Frame {
-        Frame::build(false)
+        Frame::build(false, false)
     }
 
     pub fn without_sidebar() -> Frame {
-        Frame::build(true)
+        Frame::build(true, false)
     }
 
-    fn build(plain: bool) -> Frame {
+    pub fn for_panel() -> Frame {
+        Frame::build(true, true)
+    }
+
+    fn build(plain: bool, slim: bool) -> Frame {
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         root.add_css_class("frame");
         root.add_css_class(if plain { "plain" } else { "paged" });
@@ -176,6 +181,7 @@ impl Frame {
             root,
             inner: Rc::new(Inner {
                 plain,
+                slim,
                 topped: Cell::new(false),
                 search,
                 sidebar,
@@ -286,7 +292,8 @@ impl Frame {
         let inner = &self.inner;
         let group = inner.group.borrow().clone();
         let query = inner.query.clone();
-        let page = Page::new(self.weak(), [id, label, help, &group], query, inner.plain);
+        let form = [inner.plain, inner.slim];
+        let page = Page::new(self.weak(), [id, label, help, &group], query, form);
         let frame = self.weak();
         page.0.list.connect_move_cursor(move |_, _, _, _, _| {
             frame.with(|frame| frame.stepped());

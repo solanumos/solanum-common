@@ -66,7 +66,7 @@ impl Frame {
                 return true;
             }
             if let Some(direction) = down(key) {
-                if !self.step(row, direction) && self.inner.plain {
+                if !self.step(row, direction) && self.inner.slim {
                     self.slide(direction);
                 }
                 return true;

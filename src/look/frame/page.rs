@@ -29,6 +29,7 @@ pub(super) struct Sheet {
     next: RefCell<Place>,
     later: RefCell<Option<Later>>,
     plain: bool,
+    slim: bool,
     frame: Weak,
 }
 
@@ -61,7 +62,7 @@ impl Page {
         frame: Weak,
         [id, label, help, group]: [&str; 4],
         query: Rc<RefCell<Vec<String>>>,
-        plain: bool,
+        [plain, slim]: [bool; 2],
     ) -> Page {
         let entry = gtk::ListBoxRow::new();
         let shown = caption(label, "page");
@@ -120,6 +121,7 @@ impl Page {
             next: RefCell::default(),
             later: RefCell::default(),
             plain,
+            slim,
             frame,
         }))
     }
@@ -145,9 +147,10 @@ impl Page {
     fn settle(&self, row: &Row, place: Place) {
         row.set_header(gtk::Widget::NONE);
         row.place(self.downgrade(), place);
-        match self.0.plain {
-            true => row.slim(),
-            false => row.dress(),
+        if self.0.slim {
+            row.slim();
+        } else if !self.0.plain {
+            row.dress();
         }
     }
 
@@ -184,7 +187,7 @@ impl Page {
     }
 
     pub fn heading(&self, heading: impl Into<Heading>) {
-        let (place, row) = heading.into().parts(self.0.plain);
+        let (place, row) = heading.into().parts(self.0.slim);
         self.0.next.replace(place);
         if let Some(row) = row {
             row.head();
