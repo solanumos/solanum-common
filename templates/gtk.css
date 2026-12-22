@@ -765,6 +765,11 @@ box.paged list.rows > row box.text box.mark + label.word {
   margin-left: 8px;
 }
 
+box.paged:not(.tight) list.rows > row box.control > dropdown > button,
+box.paged:not(.tight) list.rows > row box.control > entry {
+  min-width: 150pt;
+}
+
 box.hints {
   padding: 8px 32px;
   background-color: {{ raise }};

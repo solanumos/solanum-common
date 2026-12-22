@@ -53,6 +53,8 @@ trait Control {
     fn sentence(&self) -> i32 {
         SENTENCE
     }
+
+    fn dress(&self) {}
 }
 
 mod imp {
@@ -448,8 +450,10 @@ impl Row {
     }
 
     pub(super) fn dress(&self) {
-        if !self.state().dressed.replace(true) {
+        let state = self.state();
+        if !state.dressed.replace(true) {
             self.widen();
+            state.control.dress();
         }
     }
 

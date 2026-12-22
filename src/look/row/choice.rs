@@ -5,7 +5,9 @@ use gtk::{gdk, glib};
 use gtk4 as gtk;
 
 use super::{BESIDE, Control, Row};
-use crate::look::{Hint, Weakly, across, said};
+use crate::look::{Hint, Weakly, across, caption, said};
+
+const LONGEST: i32 = 20;
 
 struct Choice {
     menu: gtk::DropDown,
@@ -113,6 +115,36 @@ impl Control for Choice {
     fn sentence(&self) -> i32 {
         BESIDE
     }
+
+    fn dress(&self) {
+        let whole = self.menu.factory();
+        self.menu.set_list_factory(whole.as_ref());
+        self.menu.set_factory(Some(&cut()));
+    }
+}
+
+fn cut() -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        let label = caption("", "choice");
+        label.set_wrap(false);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        label.set_max_width_chars(LONGEST);
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+            item.set_child(Some(&label));
+        }
+    });
+    factory.connect_bind(|_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let words = item.item().and_downcast::<gtk::StringObject>();
+        let label = item.child().and_downcast::<gtk::Label>();
+        if let (Some(words), Some(label)) = (words, label) {
+            label.set_text(&words.string());
+        }
+    });
+    factory
 }
 
 impl Row {

@@ -7,6 +7,7 @@ use crate::look::{Hint, Weakly, said};
 use crate::words::t;
 
 const DAY: i32 = 24 * 60;
+const LONGEST: i32 = 22;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -129,6 +130,12 @@ impl Control for Field {
 
     fn sentence(&self) -> i32 {
         BESIDE
+    }
+
+    fn dress(&self) {
+        if self.kind != Kind::Time {
+            self.field.set_max_width_chars(LONGEST);
+        }
     }
 }
 

@@ -11,7 +11,7 @@ use gtk4 as gtk;
 
 pub use page::{Page, WeakPage};
 
-use super::room::middle;
+use super::room::{column, middle};
 use super::row::Row;
 use super::{Heard, Hint, Hints, Weakly, caption};
 use crate::words::t;
@@ -510,9 +510,27 @@ impl Frame {
         glib::idle_add_local_once(move || frame.with(|frame| frame.fit()));
     }
 
+    fn tighten(&self) -> bool {
+        let area = self.inner.room.width();
+        let tight = area > 0 && area < column(&self.root);
+        if tight == self.root.has_css_class("tight") {
+            return false;
+        }
+        if tight {
+            self.root.add_css_class("tight");
+        } else {
+            self.root.remove_css_class("tight");
+        }
+        true
+    }
+
     fn fit(&self) {
         let inner = &self.inner;
         inner.fitting.set(false);
+        if self.tighten() {
+            self.refit();
+            return;
+        }
         let room = inner.room.hadjustment();
         let narrow = self.root.orientation() == gtk::Orientation::Vertical;
         let least = inner.content.measure(gtk::Orientation::Horizontal, -1).0;
