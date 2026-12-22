@@ -123,6 +123,44 @@ impl Frame {
         }
     }
 
+    fn nearest(&self, row: &Row) -> Option<Row> {
+        let rows = self.rows();
+        let walk = |next: fn(&gtk::Widget) -> Option<gtk::Widget>| {
+            std::iter::successors(next(row.upcast_ref()), next)
+                .filter_map(|each| each.downcast::<Row>().ok())
+                .find(|each| rows.contains(each))
+        };
+        walk(|each| each.next_sibling()).or_else(|| walk(|each| each.prev_sibling()))
+    }
+
+    fn adrift(&self) -> bool {
+        self.focused().is_none_or(|focus| {
+            let holds = focus.is::<gtk::ListBox>() || focus.is::<gtk::ScrolledWindow>();
+            holds && focus.is_ancestor(&self.root)
+        })
+    }
+
+    fn recover(&self) {
+        let there = self.root.is_mapped() && self.inner.started.get();
+        if !there || !self.adrift() {
+            return;
+        }
+        let frame = self.weak();
+        glib::idle_add_local_once(move || {
+            frame.with(|frame| {
+                if !frame.adrift() {
+                    return;
+                }
+                let last = frame.inner.last.upgrade();
+                let gone = last.filter(|row| !frame.rows().contains(row));
+                let near = gone.and_then(|row| frame.nearest(&row));
+                if near.is_none_or(|row| !row.grab_focus()) {
+                    frame.enter_rows();
+                }
+            });
+        });
+    }
+
     fn tab(&self, back: bool) {
         let inner = &self.inner;
         let focus = self.focused();
@@ -212,7 +250,12 @@ impl Frame {
         }
         if let Some(window) = self.root.root().and_downcast::<gtk::Window>() {
             let frame = self.weak();
-            window.connect_focus_widget_notify(move |_| frame.with(|frame| frame.retell()));
+            window.connect_focus_widget_notify(move |_| {
+                frame.with(|frame| {
+                    frame.retell();
+                    frame.recover();
+                });
+            });
             let frame = self.weak();
             window.connect_unrealize(move |window| {
                 if !gtk::Window::list_toplevels().contains(window.upcast_ref()) {

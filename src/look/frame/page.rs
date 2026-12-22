@@ -153,11 +153,8 @@ impl Page {
         if !self.holds(row) {
             return;
         }
-        let inside = row
-            .root()
-            .and_then(|root| root.focus())
-            .is_some_and(|focus| focus.is_ancestor(row));
-        if inside {
+        let focus = row.root().and_then(|root| root.focus());
+        if focus.is_some_and(|focus| focus == *row || focus.is_ancestor(row)) {
             self.0
                 .frame
                 .with(|frame| frame.step(row, 1) || frame.step(row, -1));
