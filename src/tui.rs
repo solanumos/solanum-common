@@ -23,6 +23,8 @@ use crate::status::Status;
 use crate::words::t;
 
 const LABEL: usize = 34;
+const ACROSS: usize = 76;
+const FEW: usize = 8;
 const JUMP: usize = 10;
 const TICK: Duration = Duration::from_millis(100);
 const LINES: usize = 3;
@@ -232,12 +234,57 @@ fn named<'a>(pairs: &'a [(String, String)], value: &'a str) -> &'a str {
         .map_or(value, |(_, label)| label.as_str())
 }
 
+fn wide(text: &str) -> usize {
+    if text.is_ascii() {
+        text.len()
+    } else {
+        Span::raw(text).width()
+    }
+}
+
+fn pad(text: &str, room: usize) -> String {
+    format!("{text}{}", " ".repeat(room.saturating_sub(wide(text))))
+}
+
+fn fitting(text: &str, room: usize) -> usize {
+    let mut used = 0;
+    let past = text.char_indices().find(|(_, letter)| {
+        used += wide(letter.encode_utf8(&mut [0; 4]));
+        used > room
+    });
+    past.map_or(text.len(), |(at, _)| at)
+}
+
 fn cut(text: &str, room: usize) -> String {
-    if text.chars().count() <= room {
+    if wide(text) <= room {
         return text.to_string();
     }
-    let kept: String = text.chars().take(room.saturating_sub(1)).collect();
-    format!("{kept}…")
+    let room = room.saturating_sub(1);
+    let (kept, rest) = text.split_at(fitting(text, room));
+    let whole = rest.starts_with(' ');
+    let end = kept
+        .rfind(' ')
+        .filter(|at| !whole && wide(&kept[..*at]) * 3 >= room * 2)
+        .unwrap_or(kept.len());
+    format!("{}…", kept[..end].trim_end())
+}
+
+fn columns(label: &str, value: &str, room: usize, last: bool) -> String {
+    let left = room.saturating_sub(wide(value) + 1);
+    let left = match last {
+        true => left,
+        false => left.min(wide(label)).max(LABEL.min(room / 2)),
+    };
+    let (label, value) = (cut(label, left), cut(value, room.saturating_sub(left + 1)));
+    format!("{} {value}", pad(&label, left))
+}
+
+fn lit() -> (&'static str, &'static str) {
+    if console() {
+        ("█", "░")
+    } else {
+        ("■", "□")
+    }
 }
 
 fn wrapped(text: &str, width: usize) -> Vec<String> {
@@ -246,19 +293,18 @@ fn wrapped(text: &str, width: usize) -> Vec<String> {
     for raw in text.split('\n') {
         let mut line = String::new();
         for word in raw.split(' ') {
-            let room = line.chars().count();
-            let size = word.chars().count();
-            if room > 0 && room + 1 + size > width {
+            let room = wide(&line);
+            if room > 0 && room + 1 + wide(word) > width {
                 lines.push(std::mem::take(&mut line));
             }
             if !line.is_empty() {
                 line.push(' ');
             }
             line.push_str(word);
-            while line.chars().count() > width {
-                let rest: String = line.chars().skip(width).collect();
-                lines.push(line.chars().take(width).collect());
-                line = rest;
+            while wide(&line) > width {
+                let first = line.chars().next().map_or(1, char::len_utf8);
+                let rest = line.split_off(fitting(&line, width).max(first));
+                lines.push(std::mem::replace(&mut line, rest));
             }
         }
         lines.push(line);
@@ -284,11 +330,7 @@ fn bar(done: u64, total: u64) -> String {
     } else {
         done.min(total) * BAR / total
     };
-    let (full, empty) = if console() {
-        ("█", "░")
-    } else {
-        ("■", "□")
-    };
+    let (full, empty) = lit();
     let percent = if total == 0 {
         0
     } else {
@@ -424,11 +466,7 @@ impl Row {
                 let filled = ((awk::value(&self.value) - min) / span * 10.0)
                     .round()
                     .clamp(0.0, 10.0);
-                let (full, empty) = if console() {
-                    ("█", "░")
-                } else {
-                    ("■", "□")
-                };
+                let (full, empty) = lit();
                 format!(
                     "{}{} {reading}",
                     full.repeat(filled as usize),
@@ -802,19 +840,22 @@ impl Page {
             .map(|status| format!("{} ", status.tag()))
             .unwrap_or_default();
         let value = match (&self.draft, focused) {
-            (Some(draft), true) => format!("{draft}_"),
+            (Some(draft), true) => tail(&format!("{draft}_"), width.saturating_sub(3) / 2),
             _ => row.shown(),
         };
         let label = format!("{mark}{}", row.label);
-        let text = if value.is_empty() {
-            label
-        } else {
-            format!("{label:<LABEL$} {value}")
+        let room = width.saturating_sub(3);
+        let text = match &row.kind {
+            _ if value.is_empty() => cut(&label, room),
+            Kind::Button => columns(&label, &value, room.min(ACROSS), true),
+            _ => columns(&label, &value, room, false),
         };
-        let text = cut(&text, width.saturating_sub(3));
         let flip = focused || row.status == Some(Status::Fail);
         let first = match (focused, flip) {
-            (true, _) => Line::from(vec![Span::raw(">"), inverted(format!(" {text} "))]),
+            (true, _) => Line::from(vec![
+                Span::raw(">"),
+                inverted(format!(" {} ", pad(&text, room))),
+            ]),
             (false, true) => Line::from(vec![Span::raw("  "), inverted(text)]),
             _ => Line::from(format!("  {text}")),
         };
@@ -822,7 +863,7 @@ impl Page {
         if let Kind::Arrange(names) = &row.kind {
             let sides = [t("Left", &[]), t("Middle", &[]), t("Right", &[])];
             for (line, (side, items)) in sides.iter().zip(parts(&row.value)).enumerate() {
-                let mut spans = vec![dim(format!("      {side:<8} "))];
+                let mut spans = vec![dim(format!("      {} ", pad(side, 8)))];
                 for (spot, name) in items.iter().enumerate() {
                     let label = format!(" {} ", named(names, name));
                     if focused && line == self.line && spot == self.at {
@@ -1295,8 +1336,10 @@ impl Screen {
                 let room = height.saturating_sub(shown.len() + 1).max(1);
                 top = top.min(cursor).max((cursor + 1).saturating_sub(room));
                 for (at, item) in all.iter().enumerate().skip(top).take(room) {
-                    let item = cut(item, width.saturating_sub(3));
+                    let across = width.saturating_sub(3);
+                    let item = cut(item, across);
                     shown.push(if at == cursor {
+                        let item = pad(&item, across);
                         Line::from(vec![Span::raw(">"), inverted(format!(" {item} "))])
                     } else {
                         Line::from(format!("  {item}"))
@@ -1608,12 +1651,16 @@ impl Screen {
 }
 
 fn tail(text: &str, room: usize) -> String {
-    let count = text.chars().count();
-    if count <= room || room < 2 {
+    let mut over = (wide(text) + 1).saturating_sub(room);
+    if over <= 1 || room < 2 {
         return text.to_string();
     }
-    let kept: String = text.chars().skip(count - (room - 1)).collect();
-    format!("…{kept}")
+    let kept = text.char_indices().find(|(_, letter)| {
+        let past = over == 0;
+        over = over.saturating_sub(wide(letter.encode_utf8(&mut [0; 4])));
+        past
+    });
+    format!("…{}", kept.map_or("", |(at, _)| &text[at..]))
 }
 
 impl Drop for Screen {
