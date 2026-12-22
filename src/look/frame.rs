@@ -12,7 +12,7 @@ use gtk4 as gtk;
 pub use page::{Page, WeakPage};
 
 use super::row::Row;
-use super::{Heard, Hint, Weakly, caption};
+use super::{Heard, Hint, Hints, Weakly, caption};
 use crate::words::t;
 
 #[derive(Clone)]
@@ -46,7 +46,7 @@ struct Inner {
     help: gtk::Label,
     sections: gtk::Box,
     empty: gtk::Label,
-    hints: gtk::FlowBox,
+    hints: Hints,
     pages: RefCell<Vec<Page>>,
     query: Rc<RefCell<Vec<String>>>,
     group: RefCell<String>,
@@ -116,19 +116,13 @@ impl Frame {
         let sections = gtk::Box::new(gtk::Orientation::Vertical, 24);
         sections.add_css_class("sections");
         sections.append(&empty);
-        let hints = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .can_focus(false)
-            .max_children_per_line(32)
-            .column_spacing(16)
-            .row_spacing(4)
-            .build();
-        hints.add_css_class("hints");
+        let hints = Hints::new();
+        hints.widget().set_visible(!plain);
         for part in [
             title.upcast_ref(),
             help.upcast_ref(),
             scrolled(&sections).upcast_ref(),
-            hints.upcast_ref::<gtk::Widget>(),
+            hints.widget().upcast_ref::<gtk::Widget>(),
         ] {
             content.append(part);
         }

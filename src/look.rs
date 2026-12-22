@@ -1,6 +1,7 @@
 mod css;
 mod dialog;
 mod frame;
+mod hints;
 mod layer;
 mod marks;
 mod row;
@@ -11,6 +12,7 @@ pub use dialog::{choose, input, password};
 pub use frame::{Frame, Page, WeakPage};
 pub use gtk4 as gtk;
 pub use gtk4_layer_shell as layer_shell;
+pub use hints::Hints;
 pub use layer::{Edge, Layer, layer, reserve};
 pub use marks::{Mark, Tone, dither, hatch};
 pub use row::Row;
