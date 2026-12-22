@@ -87,11 +87,12 @@ impl Frame {
     fn build(plain: bool) -> Frame {
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         root.add_css_class("frame");
-        let search = gtk::SearchEntry::new();
-        search.set_placeholder_text(Some(&t("Type to search", &[])));
+        if plain {
+            root.add_css_class("plain");
+        }
+        let search = crate::look::search();
         search.set_width_chars(8);
-        search.set_max_width_chars(28);
-        search.update_property(&[gtk::accessible::Property::Label(&t("Search", &[]))]);
+        search.set_max_width_chars(8);
         search.set_key_capture_widget(Some(&root));
         let sidebar = gtk::ListBox::new();
         sidebar.add_css_class("pages");
@@ -102,6 +103,7 @@ impl Frame {
         let side = gtk::Box::new(gtk::Orientation::Vertical, 0);
         side.add_css_class("sidebar");
         if plain {
+            search.set_visible(false);
             content.append(&search);
         } else {
             side.append(&search);
@@ -214,7 +216,8 @@ impl Frame {
     pub fn page(&self, id: &str, label: &str, help: &str) -> Page {
         let inner = &self.inner;
         let group = inner.group.borrow().clone();
-        let page = Page::new(self.weak(), [id, label, help, &group], inner.query.clone());
+        let query = inner.query.clone();
+        let page = Page::new(self.weak(), [id, label, help, &group], query, inner.plain);
         inner.sections.append(&page.0.section);
         inner.sidebar.append(&page.0.entry);
         inner.pages.borrow_mut().push(page.clone());
@@ -349,8 +352,7 @@ impl Frame {
         let searching = !query.is_empty();
         let page = pages.iter().find(|page| page.0.id == current && !searching);
         if searching {
-            inner.title.set_text(&t("Matching %s", &[&query]));
-            inner.empty.set_text(&t("Nothing matches %s", &[&query]));
+            inner.title.set_text(&t("Search", &[]));
             inner.sidebar.unselect_all();
             if !self
                 .focused()
@@ -367,11 +369,11 @@ impl Frame {
                 inner.sidebar.select_row(Some(&page.0.entry));
             }
         }
-        inner.title.set_visible(searching || !inner.plain);
+        inner.title.set_visible(!inner.plain);
+        self.refresh();
         inner
             .help
-            .set_visible(page.is_some() && !inner.plain && !inner.help.text().is_empty());
-        self.refresh();
+            .set_visible(!inner.plain && !inner.help.text().is_empty());
         self.retell();
     }
 
@@ -380,27 +382,45 @@ impl Frame {
         let searching = !inner.query.borrow().is_empty();
         let current = self.current();
         let focus = self.focused();
-        let (mut found, mut lost) = (false, false);
+        let (mut found, mut lost) = (0, false);
         for page in inner.pages.borrow().iter() {
-            let any = page
-                .rows()
+            let rows = page.rows();
+            let many = rows
                 .iter()
-                .any(|row| row.get_visible() && row.is_child_visible());
+                .filter(|row| row.get_visible() && row.is_child_visible())
+                .count();
             let shown = if searching {
-                any
+                many > 0
             } else {
                 inner.plain || page.0.id == current
             };
-            page.0.title.set_visible(searching || inner.plain);
+            page.0
+                .title
+                .set_visible(inner.plain && !page.0.label.is_empty());
             page.0.extras.set_visible(!searching);
             page.0.section.set_visible(shown);
             lost |= !shown
                 && focus
                     .as_ref()
                     .is_some_and(|focus| focus.is_ancestor(&page.0.section));
-            found |= any;
+            found += many;
         }
-        inner.empty.set_visible(searching && !found);
+        if searching {
+            let query = inner.asked.borrow();
+            let words = match found {
+                0 => t(
+                    "Nothing matches %s. Press Esc to clear the search",
+                    &[&query],
+                ),
+                1 => t("1 result for %s", &[&query]),
+                _ => t("%d results for %s", &[&found, &query]),
+            };
+            inner.help.set_text(&words);
+            inner.empty.set_text(&words);
+        }
+        inner
+            .empty
+            .set_visible(inner.plain && searching && found == 0);
         if lost {
             self.enter_rows();
         }

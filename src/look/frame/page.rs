@@ -40,6 +40,7 @@ impl Page {
         frame: Weak,
         [id, label, help, group]: [&str; 4],
         query: Rc<RefCell<Vec<String>>>,
+        plain: bool,
     ) -> Page {
         let entry = gtk::ListBoxRow::new();
         entry.set_child(Some(&caption(label, "page")));
@@ -54,18 +55,31 @@ impl Page {
                 row.activated();
             }
         });
-        list.set_header_func(|row, before| {
+        let (asked, page_label) = (query.clone(), label.to_string());
+        list.set_header_func(move |row, before| {
             let heading = |row: &gtk::ListBoxRow| row.downcast_ref::<Row>().and_then(Row::heading);
-            let shown = heading(row).filter(|mine| {
-                before
-                    .and_then(heading)
-                    .is_none_or(|other| !Rc::ptr_eq(mine, &other))
+            let mine = heading(row);
+            let first = before.is_none_or(|before| match (&mine, heading(before)) {
+                (Some(mine), Some(other)) => !Rc::ptr_eq(mine, &other),
+                (mine, other) => mine.is_some() != other.is_some(),
             });
-            match shown {
-                Some(text) if row.header().is_none() => {
-                    row.set_header(Some(&caption(&text, "heading")));
+            let among = !plain && !asked.borrow().is_empty();
+            let text = match (mine, among) {
+                (Some(mine), true) => Some(format!("{page_label} / {mine}")),
+                (None, true) => Some(page_label.clone()),
+                (mine, false) => mine.map(|mine| mine.to_string()),
+            };
+            match text {
+                _ if !first => row.set_header(gtk::Widget::NONE),
+                Some(text) => match row.header().and_downcast::<gtk::Label>() {
+                    Some(header) => header.set_text(&text),
+                    None => row.set_header(Some(&caption(&text, "heading"))),
+                },
+                None if before.is_some() => {
+                    let gap = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                    gap.add_css_class("gap");
+                    row.set_header(Some(&gap));
                 }
-                Some(_) => {}
                 None => row.set_header(gtk::Widget::NONE),
             }
         });

@@ -72,7 +72,10 @@ impl Frame {
         }
         let typing = typing(Some(&focus));
         match key {
-            gdk::Key::slash if !typing => self.inner.search.grab_focus(),
+            gdk::Key::slash if !typing => {
+                self.inner.search.set_visible(true);
+                self.inner.search.grab_focus()
+            }
             gdk::Key::Tab | gdk::Key::ISO_Left_Tab if !focus.is::<gtk::TextView>() => {
                 self.tab(
                     key == gdk::Key::ISO_Left_Tab

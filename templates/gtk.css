@@ -173,12 +173,18 @@ entry > image {
   color: {{ fg-2 }};
 }
 
-entry > image.left {
+entry > image.left,
+entry.search > image:first-child {
   margin-right: 8px;
 }
 
-entry > image.right {
+entry > image.right,
+entry.search > image:last-child {
   margin-left: 8px;
+}
+
+entry.search > image:last-child:hover {
+  color: {{ fg }};
 }
 
 spinbutton > text {
