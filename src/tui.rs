@@ -74,14 +74,22 @@ pub struct Page {
     cursor: usize,
     top: usize,
     filter: String,
+    searching: bool,
     draft: Option<String>,
     line: usize,
     at: usize,
 }
 
+#[derive(Clone, Default)]
+struct Notice {
+    status: Option<Status>,
+    text: String,
+}
+
 pub struct Screen {
     terminal: Terminal<CrosstermBackend<Stdout>>,
-    notice: String,
+    notice: Notice,
+    depth: usize,
     kept: Option<libc::termios>,
 }
 
@@ -343,7 +351,11 @@ fn bar(done: u64, total: u64) -> String {
     )
 }
 
-fn hints(pairs: &[String]) -> Line<'static> {
+fn hints(pairs: &[String], width: usize) -> Line<'static> {
+    let mut pairs = pairs.to_vec();
+    while pairs.len() > 1 && wide(&pairs.join(" · ")) > width {
+        pairs.remove(pairs.len() - 2);
+    }
     Line::from(dim(pairs.join(" · ")))
 }
 
@@ -498,6 +510,7 @@ impl Page {
             cursor: 0,
             top: 0,
             filter: String::new(),
+            searching: false,
             draft: None,
             line: 0,
             at: 0,
@@ -607,20 +620,17 @@ impl Page {
             KeyCode::PageDown => self.walk(1, JUMP),
             KeyCode::Home => self.walk(-1, self.rows.len()),
             KeyCode::End => self.walk(1, self.rows.len()),
-            KeyCode::Esc if !self.filter.is_empty() => {
-                self.filter.clear();
-                self.cursor = 0;
-                self.settle();
-            }
+            KeyCode::Esc if self.searching => self.search(false),
             KeyCode::Esc => return Done::Leave,
             _ if control(&key, 'c') => return Done::Leave,
-            KeyCode::Backspace if !self.filter.is_empty() => {
+            KeyCode::Backspace if self.filter.is_empty() => self.search(false),
+            KeyCode::Backspace => {
                 self.filter.pop();
                 self.cursor = 0;
                 self.settle();
             }
             KeyCode::Enter => return self.activate(),
-            KeyCode::Char(' ') => return self.space(),
+            KeyCode::Char(' ') if !self.searching => return self.space(),
             KeyCode::Left => return self.across(-1),
             KeyCode::Right => return self.across(1),
             _ => {}
@@ -628,15 +638,26 @@ impl Page {
         let Some(letter) = typed(&key) else {
             return Done::Stay;
         };
-        let pressed = self.keys.iter().find(|(each, _, _)| *each == letter);
-        match pressed {
-            Some((_, _, pressed)) if self.filter.is_empty() => Done::Press(Rc::clone(pressed)),
-            _ => {
-                self.filter.push(letter);
-                self.cursor = 0;
-                self.settle();
-                Done::Stay
-            }
+        if !self.searching && letter == '/' {
+            self.search(true);
+        } else if self.searching || self.keys.is_empty() {
+            self.searching = true;
+            self.filter.push(letter);
+            self.cursor = 0;
+            self.settle();
+        } else if let Some((_, _, pressed)) = self.keys.iter().find(|(each, _, _)| *each == letter)
+        {
+            return Done::Press(Rc::clone(pressed));
+        }
+        Done::Stay
+    }
+
+    fn search(&mut self, on: bool) {
+        self.searching = on;
+        if !self.filter.is_empty() {
+            self.filter.clear();
+            self.cursor = 0;
+            self.settle();
         }
     }
 
@@ -884,7 +905,7 @@ impl Page {
         lines
     }
 
-    fn keys(&self) -> Vec<String> {
+    fn keys(&self, deep: bool) -> Vec<String> {
         let pair = |keys: &str, word: &str| format!("{keys} {}", t(word, &[]));
         if self.draft.is_some() {
             let time = self
@@ -917,28 +938,40 @@ impl Page {
             },
             None => Vec::new(),
         };
-        if self.filter.is_empty() {
+        if !self.searching {
             keys.extend(
                 self.keys
                     .iter()
                     .map(|(letter, does, _)| format!("{letter} {does}")),
             );
+            keys.push(pair("/", "search"));
         }
-        keys.push(t("Type to search", &[]));
-        keys.push(if self.filter.is_empty() {
-            pair("Esc", "goes back")
-        } else {
-            pair("Esc", "clears the search")
+        keys.push(match (self.searching, deep) {
+            (true, _) => pair("Esc", "clear"),
+            (false, true) => pair("Esc", "go back"),
+            (false, false) => pair("Esc", "close"),
         });
         keys
     }
 
-    fn draw(&mut self, area: ratatui::layout::Rect, notice: &str) -> Vec<Line<'static>> {
+    fn draw(
+        &mut self,
+        area: ratatui::layout::Rect,
+        notice: &Notice,
+        deep: bool,
+    ) -> Vec<Line<'static>> {
         let width = area.width as usize;
         let height = area.height as usize;
-        let room = height.saturating_sub(4).max(1);
         let shown = self.shown();
         let current = self.current();
+        let help = current.map_or("", |at| self.rows[at].help.as_str());
+        let mut foot = notice.lines(width);
+        foot.extend(
+            few(help, width, 2)
+                .into_iter()
+                .map(|line| Line::from(dim(line))),
+        );
+        let room = height.saturating_sub(3 + foot.len()).max(1);
         let spans: Vec<usize> = shown
             .iter()
             .map(|at| match self.rows[*at].kind {
@@ -959,8 +992,8 @@ impl Page {
             }
         }
         let mut title = vec![bold(cut(&self.title, width))];
-        if !self.filter.is_empty() {
-            title.push(dim(format!("  ·  {} {}", t("Search:", &[]), self.filter)));
+        if self.searching {
+            title.push(dim(format!("  ·  {} {}_", t("Search:", &[]), self.filter)));
         }
         let mut lines = vec![Line::from(title), Line::default()];
         let mut used = 0;
@@ -974,18 +1007,53 @@ impl Page {
             }
         }
         if shown.is_empty() {
-            lines.push(Line::from(dim(format!("  {}", t("Nothing matches", &[])))));
+            let none = match self.filter.is_empty() {
+                true => t("There's nothing here yet", &[]),
+                false => t("Nothing matches %s", &[&self.filter]),
+            };
+            lines.push(Line::from(dim(format!("  {none}"))));
             used += 1;
         }
         lines.extend((used..room).map(|_| Line::default()));
-        let help = if notice.is_empty() {
-            current.map_or_else(String::new, |at| self.rows[at].help.clone())
-        } else {
-            notice.to_string()
-        };
-        lines.push(Line::from(dim(cut(&help, width))));
-        lines.push(hints(&self.keys()));
+        lines.extend(foot);
+        lines.push(hints(&self.keys(deep), width));
         lines
+    }
+}
+
+fn few(text: &str, width: usize, most: usize) -> Vec<String> {
+    let mut lines = wrapped(text, width);
+    if lines.len() > most {
+        let rest = lines.split_off(most - 1).join(" ");
+        lines.push(cut(&rest, width));
+    }
+    lines
+}
+
+impl Notice {
+    fn lines(&self, width: usize) -> Vec<Line<'static>> {
+        if self.text.is_empty() {
+            return Vec::new();
+        }
+        let tag = self
+            .status
+            .map(|status| format!("{} ", status.tag()))
+            .unwrap_or_default();
+        let indent = wide(&tag);
+        let room = width.saturating_sub(indent);
+        let lines = few(&self.text, room, 3).into_iter().enumerate();
+        lines
+            .map(|(at, line)| {
+                let line = match at {
+                    0 => format!("{tag}{line}"),
+                    _ => format!("{}{line}", " ".repeat(indent)),
+                };
+                match self.status {
+                    Some(Status::Fail) => Line::from(inverted(pad(&line, width))),
+                    _ => Line::from(line),
+                }
+            })
+            .collect()
     }
 }
 
@@ -1158,7 +1226,7 @@ impl Following {
         let filled = height.saturating_sub(1);
         lines.truncate(filled);
         lines.extend((lines.len()..filled).map(|_| Line::default()));
-        lines.push(hints(keys));
+        lines.push(hints(keys, width));
         lines
     }
 }
@@ -1182,7 +1250,8 @@ impl Screen {
         let _ = terminal.clear();
         Ok(Screen {
             terminal,
-            notice: String::new(),
+            notice: Notice::default(),
+            depth: 0,
             kept: None,
         })
     }
@@ -1217,22 +1286,43 @@ impl Screen {
     }
 
     pub fn notice(&mut self, text: &str) {
-        self.notice = text.to_string();
+        self.notice = Notice {
+            status: None,
+            text: text.to_string(),
+        };
     }
 
-    pub fn open(&mut self, mut page: Page) -> io::Result<()> {
+    pub fn told(&mut self, status: Status, text: &str) {
+        self.notice = Notice {
+            status: Some(status),
+            text: text.to_string(),
+        };
+    }
+
+    pub fn open(&mut self, page: Page) -> io::Result<()> {
+        self.depth += 1;
+        let opened = self.opened(page);
+        self.depth -= 1;
+        opened
+    }
+
+    fn opened(&mut self, mut page: Page) -> io::Result<()> {
         page.refill();
         loop {
             let notice = self.notice.clone();
-            self.paint(|area| page.draw(area, &notice))?;
+            let deep = self.depth > 1;
+            self.paint(|area| page.draw(area, &notice, deep))?;
             let Some(key) = self.key(page.every)? else {
                 if page.every.is_some() && page.draft.is_none() {
                     page.refill();
                 }
                 continue;
             };
-            self.notice.clear();
-            match page.press(key) {
+            let done = page.press(key);
+            if !matches!(done, Done::Stay) {
+                self.notice = Notice::default();
+            }
+            match done {
                 Done::Stay => {}
                 Done::Leave => return Ok(()),
                 Done::Call(changed, value) => {
@@ -1347,7 +1437,7 @@ impl Screen {
                 }
                 shown.truncate(height.saturating_sub(1));
                 shown.extend((shown.len()..height.saturating_sub(1)).map(|_| Line::default()));
-                shown.push(hints(&keys));
+                shown.push(hints(&keys, width));
                 shown
             })?;
             let Some(key) = self.key(None)? else {
@@ -1409,7 +1499,7 @@ impl Screen {
                     Line::from(format!("  {}_", tail(&shown, width.saturating_sub(4)))),
                 ];
                 lines.extend((lines.len()..height.saturating_sub(1)).map(|_| Line::default()));
-                lines.push(hints(&keys));
+                lines.push(hints(&keys, width));
                 lines
             })?;
             let Some(key) = self.key(None)? else {
@@ -1458,7 +1548,7 @@ impl Screen {
                         .map(Line::from),
                 );
                 shown.extend((shown.len()..room + 2).map(|_| Line::default()));
-                shown.push(hints(&keys));
+                shown.push(hints(&keys, width));
                 shown
             })?;
             let Some(key) = self.key(None)? else {
