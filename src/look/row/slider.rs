@@ -10,6 +10,7 @@ use crate::awk;
 use crate::look::{Hint, Weakly, across, caption, said};
 
 const SETTLE: Duration = Duration::from_millis(400);
+const READING: usize = 11;
 
 struct Slider {
     scale: gtk::Scale,
@@ -29,6 +30,7 @@ impl Slider {
     fn shown(&self, value: f64) -> String {
         match self.unit.borrow().as_str() {
             "" => awk::text(value),
+            "%" => format!("{}%", awk::text(value)),
             unit => format!("{} {unit}", awk::text(value)),
         }
     }
@@ -37,7 +39,7 @@ impl Slider {
         let range = self.scale.adjustment();
         let widest = [range.lower(), range.upper()].map(|end| self.shown(end).chars().count());
         self.reading
-            .set_width_chars(widest[0].max(widest[1]) as i32);
+            .set_width_chars(widest[0].max(widest[1]).max(READING) as i32);
         self.reading.set_text(&self.shown(self.snapped()));
     }
 
