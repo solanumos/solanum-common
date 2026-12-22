@@ -40,7 +40,8 @@ struct Later {
 fn above(row: &Row, before: Option<&Row>) {
     let mine = row.placed();
     let first = before.is_none_or(|before| !mine.same(&before.placed()));
-    match mine.text().filter(|_| !mine.headed()) {
+    let named = |text: &&str| !text.is_empty() && !mine.headed();
+    match mine.text().filter(named) {
         _ if !first => row.set_header(gtk::Widget::NONE),
         Some(text) => match row.header().and_downcast::<gtk::Label>() {
             Some(header) => header.set_text(text),
@@ -183,7 +184,7 @@ impl Page {
     }
 
     pub fn heading(&self, heading: impl Into<Heading>) {
-        let (place, row) = heading.into().parts();
+        let (place, row) = heading.into().parts(self.0.plain);
         self.0.next.replace(place);
         if let Some(row) = row {
             row.head();

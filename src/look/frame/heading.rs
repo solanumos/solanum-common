@@ -39,8 +39,8 @@ impl Heading {
         self
     }
 
-    pub(super) fn parts(self) -> (Place, Option<Row>) {
-        let named = !self.text.is_empty() || self.row.is_some();
+    pub(super) fn parts(self, apart: bool) -> (Place, Option<Row>) {
+        let named = apart || !self.text.is_empty() || self.row.is_some();
         if let Some(row) = self.row.as_ref().filter(|_| self.large) {
             row.add_css_class("large");
         }
