@@ -5,7 +5,7 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 
-use super::{Control, Row};
+use super::{BESIDE, Control, Row};
 use crate::awk;
 use crate::look::{Hint, Weakly, across, caption, said};
 
@@ -106,6 +106,10 @@ impl Control for Slider {
     fn unit(&self, unit: &str) {
         self.unit.replace(unit.to_string());
         self.read();
+    }
+
+    fn sentence(&self) -> i32 {
+        BESIDE
     }
 }
 

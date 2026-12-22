@@ -2,7 +2,7 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 
-use super::{Control, Row};
+use super::{BESIDE, Control, Row};
 use crate::look::{Hint, Weakly, said};
 use crate::words::t;
 
@@ -125,6 +125,10 @@ impl Control for Field {
             Kind::Password => t("Taken", &[]),
             _ => value.to_string(),
         }
+    }
+
+    fn sentence(&self) -> i32 {
+        BESIDE
     }
 }
 

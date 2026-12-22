@@ -1,6 +1,7 @@
 mod arrange;
 mod choice;
 mod entry;
+mod line;
 mod plain;
 mod slider;
 mod toggle;
@@ -22,6 +23,9 @@ use crate::status::Status;
 use crate::words::t;
 
 const WIDEST: i32 = 72;
+const SENTENCE: i32 = 560;
+const BESIDE: i32 = 448;
+const BELOW: i32 = 14;
 
 type Marked = Rc<dyn Fn(bool)>;
 
@@ -44,6 +48,10 @@ trait Control {
 
     fn told(&self) -> String {
         String::new()
+    }
+
+    fn sentence(&self) -> i32 {
+        SENTENCE
     }
 }
 
@@ -94,6 +102,7 @@ struct State {
     changed: RefCell<Option<Heard>>,
     words: RefCell<String>,
     heading: RefCell<Option<Rc<str>>>,
+    dressed: Cell<bool>,
     page: RefCell<WeakPage>,
     check: OnceCell<gtk::CheckButton>,
     marked: RefCell<Option<Marked>>,
@@ -166,6 +175,7 @@ impl Row {
             changed: RefCell::default(),
             words: RefCell::new(label.to_lowercase()),
             heading: RefCell::default(),
+            dressed: Cell::new(false),
             page: RefCell::default(),
             check: OnceCell::new(),
             marked: RefCell::default(),
@@ -435,6 +445,32 @@ impl Row {
     pub(super) fn place(&self, page: WeakPage, heading: Option<Rc<str>>) {
         self.state().page.replace(page);
         self.state().heading.replace(heading);
+    }
+
+    pub(super) fn dress(&self) {
+        if !self.state().dressed.replace(true) {
+            self.widen();
+        }
+    }
+
+    fn boxes(&self) -> Option<[gtk::Box; 3]> {
+        let column = self.child().and_downcast::<gtk::Box>()?;
+        let line = column.first_child().and_downcast::<gtk::Box>()?;
+        let text = self.state().help.parent().and_downcast::<gtk::Box>()?;
+        Some([column, line, text])
+    }
+
+    fn widen(&self) {
+        let state = self.state();
+        let Some([column, line, text]) = self.boxes() else {
+            return;
+        };
+        column.set_spacing(BELOW);
+        text.add_css_class("text");
+        text.set_spacing(0);
+        state.help.set_halign(gtk::Align::Fill);
+        state.help.set_max_width_chars(-1);
+        line.set_layout_manager(Some(line::Line::new(state.control.sentence())));
     }
 
     pub(super) fn release(&self) {

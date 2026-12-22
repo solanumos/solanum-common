@@ -740,6 +740,31 @@ box.column > box.sections {
   padding: 0;
 }
 
+box.paged list.rows > row {
+  padding: 0 16px;
+  box-shadow: none;
+}
+
+box.paged list.rows > row > box {
+  padding: 6px 0;
+}
+
+box.paged list.rows > row > box > box:first-child {
+  min-height: 21pt;
+}
+
+box.paged list.rows > row > box > *:last-child:not(:first-child) {
+  margin-bottom: 4px;
+}
+
+box.paged list.rows > row box.text {
+  margin: 1px 0 3px;
+}
+
+box.paged list.rows > row box.text box.mark + label.word {
+  margin-left: 8px;
+}
+
 box.hints {
   padding: 8px 32px;
   background-color: {{ raise }};

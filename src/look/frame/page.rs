@@ -27,6 +27,7 @@ pub(super) struct Sheet {
     pub(super) extras: gtk::Box,
     next: RefCell<Option<Rc<str>>>,
     later: RefCell<Option<Later>>,
+    plain: bool,
     frame: Weak,
 }
 
@@ -112,6 +113,7 @@ impl Page {
             extras,
             next: RefCell::default(),
             later: RefCell::default(),
+            plain,
             frame,
         }))
     }
@@ -125,10 +127,17 @@ impl Page {
     }
 
     pub fn add(&self, row: &Row) {
-        row.set_header(gtk::Widget::NONE);
-        row.place(self.downgrade(), self.0.next.borrow().clone());
+        self.settle(row, self.0.next.borrow().clone());
         self.0.list.append(row);
         self.0.frame.with(|frame| frame.refresh());
+    }
+
+    fn settle(&self, row: &Row, heading: Option<Rc<str>>) {
+        row.set_header(gtk::Widget::NONE);
+        row.place(self.downgrade(), heading);
+        if !self.0.plain {
+            row.dress();
+        }
     }
 
     pub fn insert_before(&self, row: &Row, before: &Row) {
@@ -143,8 +152,7 @@ impl Page {
         if !self.holds(near) {
             return;
         }
-        row.set_header(gtk::Widget::NONE);
-        row.place(self.downgrade(), near.heading());
+        self.settle(row, near.heading());
         self.0.list.insert(row, near.index() + offset);
         self.0.frame.with(|frame| frame.refresh());
     }

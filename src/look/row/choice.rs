@@ -4,7 +4,7 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 
-use super::{Control, Row};
+use super::{BESIDE, Control, Row};
 use crate::look::{Hint, Weakly, across, said};
 
 struct Choice {
@@ -108,6 +108,10 @@ impl Control for Choice {
         self.at(value)
             .and_then(|at| self.labels.borrow().get(at as usize).cloned())
             .unwrap_or_default()
+    }
+
+    fn sentence(&self) -> i32 {
+        BESIDE
     }
 }
 
