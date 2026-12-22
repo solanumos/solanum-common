@@ -1477,13 +1477,19 @@ impl Screen {
         Ok(self.choose(title, lines, &[yes])?.as_deref() == Some(yes))
     }
 
-    fn field(&mut self, title: &str, value: &str, secret: bool) -> io::Result<Option<String>> {
+    fn field(
+        &mut self,
+        title: &str,
+        above: &[&str],
+        value: &str,
+        enter: &str,
+        secret: bool,
+    ) -> io::Result<Option<String>> {
         let mut text = value.to_string();
         loop {
             let keys = vec![
-                t("Type", &[]),
-                format!("Enter {}", t("goes on", &[])),
-                format!("Esc {}", t("goes back", &[])),
+                format!("Enter {enter}"),
+                format!("Esc {}", t("go back", &[])),
             ];
             let shown = if secret {
                 "*".repeat(text.chars().count())
@@ -1493,11 +1499,22 @@ impl Screen {
             self.paint(|area| {
                 let width = area.width as usize;
                 let height = area.height as usize;
-                let mut lines = vec![
-                    Line::from(bold(cut(title, width))),
-                    Line::default(),
-                    Line::from(format!("  {}_", tail(&shown, width.saturating_sub(4)))),
-                ];
+                let mut lines: Vec<Line> = wrapped(title, width)
+                    .into_iter()
+                    .map(|line| Line::from(bold(line)))
+                    .collect();
+                lines.push(Line::default());
+                for line in above {
+                    lines.extend(wrapped(line, width).into_iter().map(Line::from));
+                }
+                if !above.is_empty() {
+                    lines.push(Line::default());
+                }
+                lines.truncate(height.saturating_sub(2));
+                lines.push(Line::from(format!(
+                    "  {}_",
+                    tail(&shown, width.saturating_sub(4))
+                )));
                 lines.extend((lines.len()..height.saturating_sub(1)).map(|_| Line::default()));
                 lines.push(hints(&keys, width));
                 lines
@@ -1519,11 +1536,21 @@ impl Screen {
     }
 
     pub fn input(&mut self, title: &str, value: &str) -> io::Result<Option<String>> {
-        self.field(title, value, false)
+        self.input_as(title, &[], value, &t("go on", &[]))
+    }
+
+    pub fn input_as(
+        &mut self,
+        title: &str,
+        lines: &[&str],
+        value: &str,
+        enter: &str,
+    ) -> io::Result<Option<String>> {
+        self.field(title, lines, value, enter, false)
     }
 
     pub fn password(&mut self, title: &str) -> io::Result<Option<String>> {
-        self.field(title, "", true)
+        self.field(title, &[], "", &t("go on", &[]), true)
     }
 
     pub fn view(&mut self, title: &str, lines: &[String]) -> io::Result<()> {
