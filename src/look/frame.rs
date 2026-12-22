@@ -11,6 +11,7 @@ use gtk4 as gtk;
 
 pub use page::{Page, WeakPage};
 
+use super::room::middle;
 use super::row::Row;
 use super::{Heard, Hint, Hints, Weakly, caption};
 use crate::words::t;
@@ -93,9 +94,7 @@ impl Frame {
     fn build(plain: bool) -> Frame {
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         root.add_css_class("frame");
-        if plain {
-            root.add_css_class("plain");
-        }
+        root.add_css_class(if plain { "plain" } else { "paged" });
         let search = crate::look::search();
         search.set_width_chars(8);
         search.set_max_width_chars(8);
@@ -141,14 +140,19 @@ impl Frame {
         sections.append(&empty);
         let hints = Hints::new();
         hints.widget().set_visible(!plain);
-        for part in [
-            title.upcast_ref(),
-            help.upcast_ref(),
-            scrolled(&sections).upcast_ref(),
-            hints.widget().upcast_ref::<gtk::Widget>(),
-        ] {
-            content.append(part);
+        if plain {
+            content.append(&title);
+            content.append(&help);
+            content.append(&scrolled(&sections));
+        } else {
+            let words = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            words.append(&title);
+            words.append(&help);
+            hints.centre();
+            content.append(&middle(&words, "top"));
+            content.append(&scrolled(&middle(&sections, "column")));
         }
+        content.append(hints.widget());
         let room = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::External)
             .vscrollbar_policy(gtk::PolicyType::Never)
@@ -208,6 +212,11 @@ impl Frame {
             let frame = self.weak();
             view.hadjustment()
                 .connect_changed(move |_| frame.with(|frame| frame.refit()));
+        }
+        if !inner.plain {
+            let frame = self.weak();
+            let settings = self.root.settings();
+            settings.connect_gtk_xft_dpi_notify(move |_| frame.with(|frame| frame.refit()));
         }
         let frame = self.weak();
         inner.sidebar.connect_row_selected(move |_, entry| {

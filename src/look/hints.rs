@@ -1,20 +1,27 @@
 use gtk::prelude::*;
+use gtk::subclass::prelude::*;
 use gtk4 as gtk;
 
 use super::caption;
+use super::room::column;
 
 const GAP: i32 = 16;
 const LINE: i32 = 4;
+const EDGE: i32 = 32;
 
 mod imp {
+    use std::cell::Cell;
+
     use gtk::subclass::prelude::*;
     use gtk::{gdk, glib};
 
-    use super::{LINE, aside, gtk, stacked, tall, wide};
+    use super::{EDGE, LINE, aside, column, gtk, stacked, tall, wide};
     use gtk::prelude::*;
 
     #[derive(Default)]
-    pub struct Lines;
+    pub struct Lines {
+        pub(super) column: Cell<bool>,
+    }
 
     #[glib::object_subclass]
     impl ObjectSubclass for Lines {
@@ -27,6 +34,15 @@ mod imp {
 
     fn pair(widget: &gtk::Widget) -> Option<[gtk::Widget; 2]> {
         Some([widget.first_child()?, widget.last_child()?])
+    }
+
+    impl Lines {
+        fn inner(&self, widget: &gtk::Widget, width: i32) -> i32 {
+            match self.column.get() {
+                true => width.min(column(widget) - 2 * EDGE),
+                false => width,
+            }
+        }
     }
 
     impl LayoutManagerImpl for Lines {
@@ -47,6 +63,7 @@ mod imp {
             if way == gtk::Orientation::Horizontal {
                 return (own.0.max(always.0), own.1 + aside(always.1), -1, -1);
             }
+            let size = self.inner(widget, size);
             let high = if stacked(&pair, size) {
                 tall(&pair[0], size) + LINE + tall(&pair[1], size)
             } else {
@@ -61,8 +78,11 @@ mod imp {
                 return;
             };
             let [own, always] = &pair;
+            let whole = width;
+            let width = self.inner(widget, width);
+            let start = (whole - width) / 2;
             let place = |widget: &gtk::Widget, [x, y, width, height]: [i32; 4]| {
-                widget.size_allocate(&gdk::Rectangle::new(x, y, width, height), -1);
+                widget.size_allocate(&gdk::Rectangle::new(start + x, y, width, height), -1);
             };
             if stacked(&pair, width) {
                 let top = tall(own, width);
@@ -133,6 +153,14 @@ impl Hints {
 
     pub fn widget(&self) -> &gtk::Box {
         &self.root
+    }
+
+    pub(super) fn centre(&self) {
+        let lines = self.root.layout_manager().and_downcast::<Lines>();
+        if let Some(lines) = lines {
+            lines.imp().column.set(true);
+            lines.layout_changed();
+        }
     }
 
     pub fn tell(&self, own: &[(&str, &str)], always: &[(&str, &str)]) {

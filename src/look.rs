@@ -4,6 +4,7 @@ mod frame;
 mod hints;
 mod layer;
 mod marks;
+mod room;
 mod row;
 
 use std::sync::OnceLock;
