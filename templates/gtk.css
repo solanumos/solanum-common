@@ -394,7 +394,7 @@ calendar > grid > label.week-number {
 }
 
 calendar > grid > label.other-month {
-  color: {{ dim }};
+  color: var(--soft);
 }
 
 calendar > grid > label.today {
