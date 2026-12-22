@@ -22,6 +22,14 @@ pub struct Stops {
 
 type Found = Rc<dyn Fn(&Slide) -> Stops>;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Rest {
+    #[default]
+    Top,
+    Middle,
+    Nowhere,
+}
+
 #[derive(Clone)]
 pub struct Slide(Rc<Inner>);
 
@@ -42,6 +50,8 @@ struct Inner {
     stops: RefCell<Option<Found>>,
     waits: RefCell<Option<glib::SourceId>>,
     glides: RefCell<Option<gtk::TickCallbackId>>,
+    rest: Cell<Rest>,
+    placing: Cell<bool>,
     mending: Cell<bool>,
     turned: Cell<f64>,
 }
@@ -90,6 +100,8 @@ impl Slide {
             stops: RefCell::default(),
             waits: RefCell::default(),
             glides: RefCell::default(),
+            rest: Cell::default(),
+            placing: Cell::new(false),
             mending: Cell::new(false),
             turned: Cell::new(0.0),
         }));
@@ -122,24 +134,28 @@ impl Slide {
     }
 
     pub fn to(&self, value: f64) {
-        self.0.halt();
-        self.0.along().set_value(value);
+        self.0.rest.set(match value > HAIR {
+            true => Rest::Nowhere,
+            false => Rest::Top,
+        });
+        self.0.place(value);
     }
 
     pub fn see(&self, around: Span, own: Span) {
-        self.0.halt();
-        self.0.see(around, own);
+        if self.0.along().page_size() > own.1 - own.0 {
+            self.0.rest.set(Rest::Nowhere);
+        }
+        self.show(around, own);
+    }
+
+    pub(super) fn show(&self, around: Span, own: Span) {
+        let from = self.0.along().value();
+        self.0.place(self.0.sight(from, around, own));
     }
 
     pub fn centre(&self, own: Span) {
-        let along = self.0.along();
-        let goal = (own.0 + own.1 - along.page_size()) / 2.0;
-        let stops = self.0.stops().at;
-        let nearest = stops.into_iter().min_by(|one, other| {
-            let away = |stop: &f64| (stop - goal).abs();
-            away(one).total_cmp(&away(other))
-        });
-        self.to(nearest.unwrap_or(goal));
+        self.0.rest.set(Rest::Middle);
+        self.0.place(self.0.middle(own));
     }
 
     pub fn touches(&self, own: Span) -> bool {
@@ -166,6 +182,15 @@ impl Slide {
             glib::Propagation::from(clicked && inner.turn(by))
         });
         self.0.view.add_controller(wheel);
+        let press = gtk::GestureClick::builder()
+            .button(0)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        let weak = Rc::downgrade(&self.0);
+        press.connect_pressed(move |_, _, _, _| {
+            with(&weak, |inner| inner.rest.set(Rest::Nowhere));
+        });
+        self.0.view.add_controller(press);
     }
 }
 
@@ -214,6 +239,9 @@ impl Inner {
     }
 
     fn stirred(self: &Rc<Self>) {
+        if !self.placing.get() && !self.mending.get() {
+            self.rest.set(Rest::Nowhere);
+        }
         self.bar.add_css_class("moving");
         self.bar.set_can_target(true);
         self.wait(STILL, Inner::still);
@@ -250,18 +278,40 @@ impl Inner {
         self.bar.set_visible(self.most() > HAIR);
         let given = self.child.margin_bottom();
         let most = self.most() - f64::from(given);
-        let stops = self.stops().at;
-        let last = stops.into_iter().find(|stop| *stop >= most - HAIR);
+        let stops = self.stops();
+        let last = stops.at.into_iter().find(|stop| *stop >= most - HAIR);
         let wanted = match last {
             Some(last) if most > HAIR => (last - most).round() as i32,
             _ => 0,
         };
         if wanted != given {
             self.child.set_margin_bottom(wanted.max(0));
-        } else if self.waits.borrow().is_none() && self.glides.borrow().is_none() {
-            let goal = self.goal().into_iter();
-            goal.for_each(|goal| self.along().set_value(goal));
+            return;
         }
+        let still = self.waits.borrow().is_none() && self.glides.borrow().is_none();
+        let goal = match (self.rest.get(), stops.held) {
+            (Rest::Top, Some(held)) => Some(self.sight(0.0, held, held)),
+            (Rest::Top, None) => Some(0.0),
+            (Rest::Middle, Some(held)) => Some(self.middle(held)),
+            _ => self.goal().filter(|_| still),
+        };
+        goal.into_iter().for_each(|goal| self.place(goal));
+    }
+
+    fn place(&self, value: f64) {
+        self.halt();
+        self.placing.set(true);
+        self.along().set_value(value);
+        self.placing.set(false);
+    }
+
+    fn middle(self: &Rc<Self>, own: Span) -> f64 {
+        let goal = (own.0 + own.1 - self.along().page_size()) / 2.0;
+        let nearest = self.stops().at.into_iter().min_by(|one, other| {
+            let away = |stop: &f64| (stop - goal).abs();
+            away(one).total_cmp(&away(other))
+        });
+        nearest.unwrap_or(goal)
     }
 
     fn goal(self: &Rc<Self>) -> Option<f64> {
@@ -286,17 +336,17 @@ impl Inner {
         Some(if up { *below } else { *above })
     }
 
-    fn see(self: &Rc<Self>, around: Span, own: Span) {
+    fn sight(self: &Rc<Self>, from: f64, around: Span, own: Span) -> f64 {
         let along = self.along();
-        let (value, page) = (along.value(), along.page_size());
+        let page = along.page_size();
         if page < HAIR {
-            return;
+            return from;
         }
         let around = (around.0, around.1.min(along.upper()));
         let fits = around.1 - around.0 <= page;
         let (low, high) = if fits { around } else { own };
         let stops = self.stops().at;
-        let mut goal = value;
+        let mut goal = from;
         if high > goal + page + HAIR {
             let least = high - page;
             let next = stops.iter().find(|stop| **stop >= least - HAIR);
@@ -309,7 +359,7 @@ impl Inner {
         if own.1 - own.0 > page && goal > own.0 {
             goal = own.0;
         }
-        along.set_value(goal);
+        goal
     }
 
     fn turn(self: &Rc<Self>, by: f64) -> bool {
@@ -333,7 +383,8 @@ impl Inner {
             away(one).total_cmp(&away(other))
         });
         let near = nearest.filter(|stop| (stop - value).abs() < along.page_size() / 2.0);
-        along.set_value(near.unwrap_or(goal));
+        self.rest.set(Rest::Nowhere);
+        self.place(near.unwrap_or(goal));
         true
     }
 

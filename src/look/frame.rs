@@ -224,6 +224,8 @@ impl Frame {
         if let Some(sheet) = &inner.sheet {
             let frame = self.weak();
             sheet.stop_at(move |_| frame.with(|frame| frame.stops()));
+            let port = sheet.view().child().and_downcast::<gtk::Viewport>();
+            port.iter().for_each(|port| port.set_scroll_to_focus(false));
         }
         for view in [&inner.room, inner.pane.view()] {
             let frame = self.weak();

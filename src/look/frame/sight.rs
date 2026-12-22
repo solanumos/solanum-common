@@ -56,13 +56,27 @@ impl Frame {
         Stops { at, held }
     }
 
+    pub(super) fn follow(&self) {
+        if let Some(row) = self.held() {
+            self.see(&row, self.inner.stepping.get());
+            return;
+        }
+        let focus = self.focused();
+        let focus = focus.filter(|focus| focus.is_ancestor(&self.inner.sections));
+        let sheet = self.inner.sheet.as_ref().zip(focus);
+        let own = sheet.and_then(|(sheet, focus)| Some((sheet, sheet.span(&focus)?)));
+        if let Some((sheet, own)) = own {
+            sheet.show(own, own);
+        }
+    }
+
     pub(super) fn see(&self, row: &Row, around: bool) {
         let sheet = self.inner.sheet.as_ref();
         let Some((sheet, own)) = sheet.and_then(|sheet| Some((sheet, sheet.span(row)?))) else {
             return;
         };
         if !around {
-            sheet.see(own, own);
+            sheet.show(own, own);
             return;
         }
         let rows = self.shown();

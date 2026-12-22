@@ -269,9 +269,7 @@ impl Frame {
                 frame.with(|frame| {
                     frame.retell();
                     frame.recover();
-                    if let Some(row) = frame.held() {
-                        frame.see(&row, frame.inner.stepping.get());
-                    }
+                    frame.follow();
                 });
             });
             let frame = self.weak();
