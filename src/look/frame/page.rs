@@ -144,8 +144,9 @@ impl Page {
     fn settle(&self, row: &Row, place: Place) {
         row.set_header(gtk::Widget::NONE);
         row.place(self.downgrade(), place);
-        if !self.0.plain {
-            row.dress();
+        match self.0.plain {
+            true => row.set_focusable(row.is_activatable()),
+            false => row.dress(),
         }
     }
 

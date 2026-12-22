@@ -66,7 +66,9 @@ impl Frame {
                 return true;
             }
             if let Some(direction) = down(key) {
-                self.step(row, direction);
+                if !self.step(row, direction) && self.inner.plain {
+                    self.slide(direction);
+                }
                 return true;
             }
         }
@@ -108,6 +110,15 @@ impl Frame {
             self.see(row, true);
         }
         moved
+    }
+
+    fn slide(&self, direction: i32) {
+        let view = gtk::ScrolledWindow::static_type();
+        let view = self.inner.sections.ancestor(view);
+        if let Some(view) = view.and_downcast::<gtk::ScrolledWindow>() {
+            let along = view.vadjustment();
+            along.set_value(along.value() + f64::from(direction) * along.step_increment());
+        }
     }
 
     pub(super) fn enter_rows(&self) -> bool {
