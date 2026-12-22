@@ -272,8 +272,8 @@ impl Frame {
         let query = inner.query.clone();
         let page = Page::new(self.weak(), [id, label, help, &group], query, inner.plain);
         inner.sections.append(&page.0.section);
-        inner.sidebar.append(&page.0.entry);
         inner.pages.borrow_mut().push(page.clone());
+        inner.sidebar.append(&page.0.entry);
         if inner.current.borrow().is_empty() {
             self.show(id);
         } else {
