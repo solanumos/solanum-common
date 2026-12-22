@@ -15,6 +15,8 @@ use super::row::Row;
 use super::{Heard, Hint, Hints, Weakly, caption};
 use crate::words::t;
 
+pub const SIDE: i32 = 256;
+
 #[derive(Clone)]
 pub struct Frame {
     root: gtk::Box,
@@ -38,6 +40,9 @@ struct Inner {
     search: gtk::SearchEntry,
     sidebar: gtk::ListBox,
     side: gtk::Box,
+    pages_view: gtk::ScrolledWindow,
+    pages_button: gtk::Button,
+    page_name: gtk::Label,
     content: gtk::Box,
     room: gtk::ScrolledWindow,
     span: Cell<i32>,
@@ -102,12 +107,27 @@ impl Frame {
         content.set_hexpand(true);
         let side = gtk::Box::new(gtk::Orientation::Vertical, 0);
         side.add_css_class("sidebar");
+        side.set_size_request(SIDE, -1);
+        let pages_view = scrolled(&sidebar);
+        let page_name = gtk::Label::new(None);
+        let chosen = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        chosen.append(&page_name);
+        chosen.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
+        let pages_button = gtk::Button::builder()
+            .child(&chosen)
+            .halign(gtk::Align::Start)
+            .visible(false)
+            .build();
+        pages_button.add_css_class("name");
+        pages_button.add_css_class("current");
+        pages_button.update_property(&[gtk::accessible::Property::Label(&t("Pages", &[]))]);
         if plain {
             search.set_visible(false);
             content.append(&search);
         } else {
             side.append(&search);
-            side.append(&scrolled(&sidebar));
+            side.append(&pages_button);
+            side.append(&pages_view);
             root.append(&side);
         }
         let (title, help, empty) = (
@@ -144,6 +164,9 @@ impl Frame {
                 search,
                 sidebar,
                 side,
+                pages_view,
+                pages_button,
+                page_name,
                 content,
                 room,
                 span: Cell::new(0),
@@ -180,11 +203,11 @@ impl Frame {
         let kept = self.inner.clone();
         self.root.connect_destroy(move |_| kept.end());
         let inner = &self.inner;
-        let frame = self.weak();
-        inner
-            .room
-            .hadjustment()
-            .connect_changed(move |_| frame.with(|frame| frame.refit()));
+        for view in [&inner.room, &inner.pages_view] {
+            let frame = self.weak();
+            view.hadjustment()
+                .connect_changed(move |_| frame.with(|frame| frame.refit()));
+        }
         let frame = self.weak();
         inner.sidebar.connect_row_selected(move |_, entry| {
             if let Some(entry) = entry {
@@ -199,6 +222,23 @@ impl Frame {
         inner
             .search
             .connect_search_changed(move |_| frame.with(|frame| frame.layout()));
+        let frame = self.weak();
+        inner.pages_button.connect_clicked(move |_| {
+            frame.with(|frame| {
+                let listed = frame.listed();
+                frame.list_pages(!listed);
+            });
+        });
+        if inner.plain {
+            let frame = self.weak();
+            inner.search.connect_changed(move |search| {
+                let typed = !search.text().is_empty();
+                if !typed && search.focus_child().is_some() {
+                    frame.with(|frame| frame.enter_rows());
+                }
+                search.set_visible(typed);
+            });
+        }
     }
 
     pub fn widget(&self) -> &gtk::Box {
@@ -251,6 +291,7 @@ impl Frame {
             inner.sidebar.select_row(Some(&page.0.entry));
         }
         self.layout();
+        self.reveal();
         let picked = inner.picked.borrow().clone();
         if let (true, Some(picked)) = (changed, picked) {
             picked(id);
@@ -290,6 +331,7 @@ impl Frame {
         } else {
             self.show(page.id());
         }
+        self.list_pages(false);
         inner.goal.set(Some(row));
         if inner.started.get() {
             self.reach();
@@ -354,6 +396,7 @@ impl Frame {
         if searching {
             inner.title.set_text(&t("Search", &[]));
             inner.sidebar.unselect_all();
+            self.list_pages(false);
             if !self
                 .focused()
                 .is_some_and(|focus| focus.is_ancestor(&inner.search))
@@ -365,6 +408,9 @@ impl Frame {
         if let Some(page) = page {
             inner.title.set_text(&page.0.label);
             inner.help.set_text(&page.0.help);
+            inner.page_name.set_text(&page.0.label);
+            let name = gtk::accessible::Property::Description(&page.0.label);
+            inner.pages_button.update_property(&[name]);
             if inner.sidebar.selected_row().as_ref() != Some(&page.0.entry) {
                 inner.sidebar.select_row(Some(&page.0.entry));
             }
@@ -425,6 +471,24 @@ impl Frame {
             self.enter_rows();
         }
     }
+
+    fn reveal(&self) {
+        let (list, view) = (&self.inner.sidebar, &self.inner.pages_view);
+        let (list, view) = (list.downgrade(), view.downgrade());
+        glib::idle_add_local_once(move || {
+            let (Some(list), Some(view)) = (list.upgrade(), view.upgrade()) else {
+                return;
+            };
+            let bounds = list
+                .selected_row()
+                .and_then(|entry| entry.compute_bounds(&list));
+            if let Some(bounds) = bounds {
+                let (top, height) = (f64::from(bounds.y()), f64::from(bounds.height()));
+                view.vadjustment()
+                    .clamp_page(top - height, top + 2.0 * height);
+            }
+        });
+    }
 }
 
 impl Frame {
@@ -443,7 +507,7 @@ impl Frame {
         let narrow = self.root.orientation() == gtk::Orientation::Vertical;
         let least = inner.content.measure(gtk::Orientation::Horizontal, -1).0;
         let wanted = if narrow {
-            room.page_size() < f64::from(inner.span.get() + least)
+            self.root.width() < inner.span.get() + least
         } else {
             room.upper() > room.page_size() + 0.5
         };
@@ -451,6 +515,10 @@ impl Frame {
             return;
         }
         if wanted {
+            let paging = |focus: gtk::Widget| focus.is_ancestor(&inner.sidebar);
+            if self.focused().is_some_and(paging) {
+                self.enter_rows();
+            }
             inner.span.set(inner.side.width());
             self.root.set_orientation(gtk::Orientation::Vertical);
             self.root.add_css_class("narrow");
@@ -458,8 +526,32 @@ impl Frame {
             self.root.set_orientation(gtk::Orientation::Horizontal);
             self.root.remove_css_class("narrow");
         }
-        if let Some(list) = inner.sidebar.parent().and_then(|view| view.parent()) {
-            list.set_visible(!wanted);
+        inner.pages_button.set_visible(wanted);
+        inner.pages_view.set_visible(!wanted);
+        inner.room.set_visible(true);
+        self.reveal();
+    }
+
+    fn narrow(&self) -> bool {
+        self.inner.pages_button.get_visible()
+    }
+
+    fn listed(&self) -> bool {
+        self.narrow() && self.inner.pages_view.get_visible()
+    }
+
+    fn list_pages(&self, listed: bool) {
+        if !self.narrow() || self.listed() == listed {
+            return;
+        }
+        let inner = &self.inner;
+        inner.pages_view.set_visible(listed);
+        inner.room.set_visible(!listed);
+        if listed {
+            self.to_sidebar();
+            self.reveal();
+        } else {
+            self.enter_rows();
         }
     }
 }

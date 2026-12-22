@@ -107,6 +107,10 @@ impl Frame {
     }
 
     pub(super) fn enter_rows(&self) -> bool {
+        if self.listed() {
+            self.list_pages(false);
+            return true;
+        }
         let last = self.inner.last.upgrade();
         let rows = self.rows();
         match last.filter(|row| rows.contains(row)) {
@@ -168,7 +172,8 @@ impl Frame {
         }
     }
 
-    fn to_sidebar(&self) -> bool {
+    pub(super) fn to_sidebar(&self) -> bool {
+        self.list_pages(true);
         let sidebar = &self.inner.sidebar;
         let entry = sidebar.selected_row().or_else(|| sidebar.row_at_index(0));
         sidebar.is_mapped() && entry.is_some_and(|entry| entry.grab_focus())
@@ -176,6 +181,10 @@ impl Frame {
 
     fn leave(&self) {
         let inner = &self.inner;
+        if self.listed() {
+            self.list_pages(false);
+            return;
+        }
         let focus = self.focused();
         if typing(focus.as_ref()) && !focus.is_some_and(|focus| focus.is_ancestor(&inner.search)) {
             self.enter_rows();
@@ -214,6 +223,7 @@ impl Frame {
                 if !frame.reach() {
                     frame.enter_rows();
                 }
+                frame.reveal();
                 frame.retell();
             });
         });

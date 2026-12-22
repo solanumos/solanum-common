@@ -43,7 +43,9 @@ impl Page {
         plain: bool,
     ) -> Page {
         let entry = gtk::ListBoxRow::new();
-        entry.set_child(Some(&caption(label, "page")));
+        let shown = caption(label, "page");
+        shown.set_max_width_chars(24);
+        entry.set_child(Some(&shown));
         entry.update_property(&[gtk::accessible::Property::Label(label)]);
         let title = caption(label, "heading");
         let list = gtk::ListBox::new();
