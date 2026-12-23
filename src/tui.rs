@@ -1998,6 +1998,7 @@ impl Screen {
     ) -> io::Result<(Ending, Following)> {
         let mut seen = Following::new();
         let mut stopping = false;
+        let mut drawn = Instant::now();
         loop {
             let event = match first.take() {
                 Some(event) => Some(event),
@@ -2025,11 +2026,14 @@ impl Screen {
                 } else {
                     seen.heard(&event);
                 }
-                continue;
+                if drawn.elapsed() < TICK {
+                    continue;
+                }
             }
             if events.ended() {
                 break;
             }
+            drawn = Instant::now();
             let keys = seen.keys();
             self.paint(PAGE, |area| {
                 seen.lines(title, area, &keys, hint("Esc", "stop"))
