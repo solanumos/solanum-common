@@ -34,9 +34,12 @@ impl Choice {
         !self.blank.get() || self.menu.selected() != 0
     }
 
-    fn fill(&self, choices: &[(&str, &str)], value: Option<&str>) -> bool {
+    fn fill(&self, choices: &[(&str, &str)], value: Option<&str>, other: &str) -> bool {
         let kept = value.is_some_and(|value| choices.iter().any(|(each, _)| *each == value));
-        let unset = t("Not set", &[]);
+        let unset = match other {
+            "" => t("Not set", &[]),
+            other => other.to_string(),
+        };
         let all: Vec<(&str, &str)> = (!kept)
             .then_some(("", unset.as_str()))
             .into_iter()
@@ -54,7 +57,7 @@ impl Choice {
         kept
     }
 
-    fn unblank(&self, value: &str) {
+    fn refill(&self, value: &str) {
         let real: Vec<(String, String)> = {
             let values = self.values.borrow();
             let labels = self.labels.borrow();
@@ -65,7 +68,7 @@ impl Choice {
             .iter()
             .map(|(value, label)| (value.as_str(), label.as_str()))
             .collect();
-        self.fill(&pairs, Some(value));
+        self.fill(&pairs, Some(value), value);
     }
 
     fn show(&self, short: &gtk::SignalListItemFactory) {
@@ -77,11 +80,9 @@ impl Choice {
 
 impl Control for Choice {
     fn set(&self, value: &str) -> Option<String> {
-        let at = self.at(value)?;
-        if self.blank.get() {
-            self.unblank(value);
-        } else {
-            self.menu.set_selected(at);
+        match self.at(value).filter(|_| !self.blank.get()) {
+            Some(at) => self.menu.set_selected(at),
+            None => self.refill(value),
         }
         Some(value.to_string())
     }
@@ -120,7 +121,7 @@ impl Control for Choice {
     fn spoken(&self, value: &str) -> String {
         self.at(value)
             .and_then(|at| self.labels.borrow().get(at as usize).cloned())
-            .unwrap_or_default()
+            .unwrap_or_else(|| value.to_string())
     }
 
     fn told(&self) -> String {
@@ -185,11 +186,7 @@ impl Row {
             labels: RefCell::default(),
             blank: Cell::new(false),
         };
-        let value = if choice.fill(choices, Some(value)) {
-            value
-        } else {
-            ""
-        };
+        choice.fill(choices, Some(value), value);
         let row = Row::build(
             label,
             "choice",
@@ -239,7 +236,7 @@ impl Row {
         let mut kept = true;
         self.with::<Choice>(|choice| {
             let picked = choice.picked().then_some(value.as_str());
-            kept = self.quietly(|| choice.fill(choices, picked));
+            kept = self.quietly(|| choice.fill(choices, picked, ""));
             let left = if kept { value.clone() } else { String::new() };
             self.state().value.replace(left);
         });
@@ -267,7 +264,7 @@ impl Row {
                 let value = row.value();
                 row.with::<Choice>(|choice| {
                     if choice.blank.get() && choice.picked() {
-                        row.quietly(|| choice.unblank(&value));
+                        row.quietly(|| choice.refill(&value));
                     }
                 })
             })
