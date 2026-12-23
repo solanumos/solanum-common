@@ -11,6 +11,7 @@ const SEEN: Duration = Duration::from_millis(600);
 const GLIDE: f64 = 200_000.0;
 const TURN: f64 = 96.0;
 const HAIR: f64 = 0.5;
+const LAID: u32 = 2;
 
 pub type Span = (f64, f64);
 
@@ -130,6 +131,7 @@ impl Slide {
             false => Rest::Top,
         });
         self.0.place(value);
+        self.0.laid();
     }
 
     pub fn see(&self, around: Span, own: Span) {
@@ -284,7 +286,7 @@ impl Inner {
         let given = self.child.margin_bottom();
         let most = self.most() - f64::from(given);
         let stops = self.stops();
-        let last = stops.at.into_iter().find(|stop| *stop >= most - HAIR);
+        let last = stops.at.iter().find(|stop| **stop >= most - HAIR);
         let wanted = match last {
             Some(last) if most > HAIR => (last - most).round() as i32,
             _ => 0,
@@ -299,12 +301,28 @@ impl Inner {
         }
         let still = self.waits.borrow().is_none() && self.glides.borrow().is_none();
         let goal = match (self.rest.get(), stops.held) {
-            (Rest::Top, Some(held)) => Some(self.sight(0.0, held, held)),
-            (Rest::Top, None) => Some(0.0),
+            (Rest::Top, Some(held)) if held.1 > self.along().page_size() + HAIR => {
+                let after = stops.at.iter().find(|stop| **stop > held.1 + HAIR);
+                let around = (held.0, after.copied().unwrap_or(f64::MAX));
+                Some(self.sight(0.0, around, held))
+            }
+            (Rest::Top, _) => Some(0.0),
             (Rest::Middle, Some(held)) => Some(self.middle(held)),
             _ => self.goal().filter(|_| still),
         };
         goal.into_iter().for_each(|goal| self.place(goal));
+    }
+
+    fn laid(self: &Rc<Self>) {
+        let (weak, frames) = (Rc::downgrade(self), Cell::new(0));
+        self.view.add_tick_callback(move |_, _| {
+            frames.set(frames.get() + 1);
+            if frames.get() < LAID {
+                return glib::ControlFlow::Continue;
+            }
+            with(&weak, Inner::mend);
+            glib::ControlFlow::Break
+        });
     }
 
     fn place(&self, value: f64) {

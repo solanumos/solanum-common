@@ -379,6 +379,7 @@ impl Frame {
         let Some(page) = page else {
             return;
         };
+        let turned = self.current() != page.id() || !inner.search.text().is_empty();
         if inner.plain {
             self.search("");
         } else {
@@ -387,16 +388,18 @@ impl Frame {
         self.list_pages(false);
         inner.goal.set(Some(row));
         if inner.started.get() {
-            self.reach();
+            self.reach(turned);
         }
     }
 
-    fn reach(&self) -> bool {
+    fn reach(&self, turned: bool) -> bool {
         let goal = self.inner.goal.upgrade();
         self.inner.goal.set(None);
         goal.is_some_and(|row| {
             let there = row.grab_focus();
-            self.see(&row);
+            if !turned || !there {
+                self.see(&row);
+            }
             there
         })
     }

@@ -287,7 +287,7 @@ impl Frame {
                 if last.is_some_and(|row| !row.is_activatable()) {
                     frame.inner.last.set(None);
                 }
-                if !frame.reach() {
+                if !frame.reach(true) {
                     frame.enter_rows();
                 }
                 frame.inner.pane.middle();

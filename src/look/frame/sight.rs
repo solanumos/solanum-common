@@ -53,7 +53,7 @@ impl Frame {
 
     fn within(&self) -> Option<gtk::Widget> {
         let own = self.inner.sections.native();
-        let mut focus = self.focused()?;
+        let mut focus = self.focused().filter(WidgetExt::is_mapped)?;
         while focus.native() != own {
             focus = focus.native()?.upcast::<gtk::Widget>().parent()?;
         }
