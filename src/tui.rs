@@ -1888,6 +1888,7 @@ impl Screen {
         if let Some(kept) = self.kept.take() {
             unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &kept) };
         }
+        unsafe { libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) };
         terminal::enable_raw_mode()?;
         execute!(io::stdout(), EnterAlternateScreen, cursor::Hide)?;
         self.terminal.clear()
