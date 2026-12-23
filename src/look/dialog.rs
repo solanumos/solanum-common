@@ -73,6 +73,7 @@ pub(super) fn listen() {
             if let Some(window) = windows.item(at).and_downcast::<gtk::Window>() {
                 window.connect_map(hush);
                 window.connect_unmap(speak);
+                super::held::listen(&window);
             }
         }
     });
