@@ -46,6 +46,7 @@ impl Frame {
             .and_downcast::<Row>();
         if let Some(row) = &row {
             inner.last.set(Some(row));
+            inner.fresh.set(false);
         }
         let typing = focus
             .as_ref()

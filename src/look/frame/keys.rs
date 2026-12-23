@@ -130,6 +130,7 @@ impl Frame {
             self.layout();
         }
         let last = self.inner.last.upgrade();
+        let last = last.filter(|_| !self.inner.fresh.get());
         let rows = self.rows();
         match last.filter(|row| rows.contains(row)) {
             Some(row) => row.grab_focus(),

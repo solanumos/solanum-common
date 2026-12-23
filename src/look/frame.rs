@@ -71,6 +71,7 @@ struct Inner {
     asked: RefCell<String>,
     told: RefCell<Vec<(glib::WeakRef<gtk::Widget>, Vec<Hint>)>>,
     last: glib::WeakRef<Row>,
+    fresh: Cell<bool>,
     goal: glib::WeakRef<Row>,
     watched: Cell<bool>,
     started: Cell<bool>,
@@ -208,6 +209,7 @@ impl Frame {
                 asked: RefCell::default(),
                 told: RefCell::default(),
                 last: glib::WeakRef::new(),
+                fresh: Cell::new(false),
                 goal: glib::WeakRef::new(),
                 watched: Cell::new(false),
                 started: Cell::new(false),
@@ -450,6 +452,7 @@ impl Frame {
         let query = inner.search.text().trim().to_lowercase();
         if inner.asked.replace(query.clone()) != query {
             inner.sheet.iter().for_each(|sheet| sheet.to(0.0));
+            inner.fresh.set(!query.is_empty());
             let searched = inner.searched.borrow().clone();
             if let Some(searched) = searched {
                 searched(&query);
