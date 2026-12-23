@@ -71,6 +71,7 @@ pub struct Ending {
     pub signal: Option<i32>,
     pub timed_out: bool,
     pub stopped: bool,
+    pub left: bool,
     pub errors: String,
 }
 
@@ -282,6 +283,9 @@ impl fmt::Display for Ending {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         let said = if self.timed_out {
             t("It took longer than its time limit", &[])
+        } else if self.left {
+            let left = "It was told to stop, but it's still finishing what it began";
+            t(left, &[])
         } else if self.stopped {
             t("It was stopped", &[])
         } else if let Some(code) = self.code {
@@ -604,6 +608,7 @@ impl Reader {
             signal: ended.signal,
             timed_out: ended.timed_out,
             stopped: ended.stopped || ended.timed_out || self.stop.load(Ordering::SeqCst),
+            left: ended.left,
             errors,
         }
     }
