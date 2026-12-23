@@ -187,6 +187,8 @@ fn ask(
     if answers.words.len() >= MANY || needed > wide - INSIDE {
         listed(&buttons);
     }
+    let given = field.and_then(|field| field.dynamic_cast_ref::<gtk::Editable>());
+    let given = given.map(EditableExt::text);
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let (answered, weak) = (done.clone(), window.downgrade());
@@ -198,7 +200,7 @@ fn ask(
             let at = match (key, field) {
                 (gdk::Key::Escape, _) => None,
                 (key, Some(field)) if enters(key) => {
-                    if early && gtk::Editable::text(field).is_empty() {
+                    if early && Some(gtk::Editable::text(field)) == given {
                         return true;
                     }
                     Some(0)
