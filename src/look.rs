@@ -7,6 +7,7 @@ mod marks;
 mod pane;
 mod room;
 mod row;
+mod screen;
 mod slide;
 
 use std::sync::OnceLock;
@@ -20,6 +21,7 @@ pub use layer::{Edge, Layer, layer, reserve};
 pub use marks::{Mark, Tone, dither, hatch};
 pub use pane::Pane;
 pub use row::Row;
+pub use screen::stay;
 pub use slide::{Slide, Span, Stops};
 
 use gtk::prelude::*;
