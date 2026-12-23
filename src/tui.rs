@@ -31,7 +31,7 @@ const TEXT: usize = 77;
 const EDGE: usize = 2;
 const GAP: usize = 2;
 const APART: usize = 3;
-const MARKS: usize = 11;
+pub const MARKS: usize = 11;
 const AIR: usize = 2;
 const FEW: usize = 8;
 const FRAME: usize = 4;
@@ -159,7 +159,7 @@ pub fn usable() -> bool {
         && env::var("TERM").is_ok_and(|term| !term.is_empty() && term != "dumb")
 }
 
-fn tag(status: Status, across: usize) -> Vec<Span<'static>> {
+pub fn tag(status: Status, across: usize) -> Vec<Span<'static>> {
     let (square, word) = (status.square(), status.word());
     let blank = " ".repeat(across.saturating_sub(GAP + wide(&word)));
     match status {
