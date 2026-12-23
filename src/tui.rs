@@ -845,13 +845,13 @@ impl Page {
         };
         let row = &mut self.rows[at];
         match &row.kind {
-            Kind::Choice(choices) if !choices.is_empty() => {
-                let count = choices.len() as i32;
-                let next = match choices.iter().position(|(value, _)| *value == row.value) {
-                    Some(now) => (now as i32 + direction).rem_euclid(count),
-                    None => 0,
+            Kind::Choice(choices) => {
+                let now = choices.iter().position(|(value, _)| *value == row.value);
+                let next = now.map_or(Some(0), |now| now.checked_add_signed(direction as isize));
+                let Some((value, _)) = next.and_then(|next| choices.get(next)) else {
+                    return Done::Stay;
                 };
-                row.value = choices[next as usize].0.clone();
+                row.value = value.clone();
             }
             Kind::Slider { step, .. } => {
                 let next = row.snapped(awk::value(&row.value) + f64::from(direction) * step);
