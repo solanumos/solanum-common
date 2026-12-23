@@ -5,7 +5,7 @@ use gtk::{gdk, glib};
 use gtk4 as gtk;
 
 use super::{BESIDE, Control, Row};
-use crate::look::{Hint, Weakly, across, caption, said};
+use crate::look::{Hint, Weakly, across, caption, press, said};
 
 const LONGEST: i32 = 20;
 const LEAST: i32 = 12;
@@ -89,7 +89,9 @@ impl Control for Choice {
     }
 
     fn activate(&self, _: &Row) {
-        self.menu.activate();
+        let button = self.menu.first_child();
+        let button = button.filter(|button| button.is::<gtk::ToggleButton>());
+        press(&button.unwrap_or_else(|| self.menu.clone().upcast()));
     }
 
     fn key(&self, _: &Row, key: gdk::Key, _: bool) -> bool {

@@ -6,7 +6,7 @@ use gtk::{gdk, glib};
 use gtk4 as gtk;
 
 use super::room::grown;
-use super::{Weakly, caption};
+use super::{Weakly, caption, enters, press, spaces};
 use crate::words::t;
 
 const WIDE: i32 = 400;
@@ -116,6 +116,13 @@ fn follow(parent: &gtk::Window, window: &gtk::Window) {
     });
 }
 
+fn ahead(keys: &gtk::EventControllerKey, window: &gtk::Window) -> bool {
+    let surface = keys.current_event().and_then(|event| event.surface());
+    let native = surface.and_then(|surface| gtk::Native::for_surface(&surface));
+    let root = native.and_then(|native| native.root());
+    root.is_some_and(|root| root.upcast_ref::<gtk::Widget>() != window)
+}
+
 fn answer(done: &Done, window: &gtk::Window, at: Option<usize>) {
     let done = done.take();
     if let Some(done) = done {
@@ -181,13 +188,24 @@ fn ask(
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let (answered, weak) = (done.clone(), window.downgrade());
-    keys.connect_key_pressed(move |_, key, _, _| {
+    keys.connect_key_pressed(move |keys, key, _, _| {
         glib::Propagation::from(weak.with(|window| {
+            let early = ahead(keys, &window);
             let focus = gtk::prelude::RootExt::focus(&window);
-            let typing = focus.is_some_and(|focus| focus.is::<gtk::Editable>());
-            let at = match key {
-                gdk::Key::Escape => None,
-                gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter if typing => Some(0),
+            let field = focus.as_ref().and_then(|focus| focus.dynamic_cast_ref());
+            let at = match (key, field) {
+                (gdk::Key::Escape, _) => None,
+                (key, Some(field)) if enters(key) => {
+                    if early && gtk::Editable::text(field).is_empty() {
+                        return true;
+                    }
+                    Some(0)
+                }
+                (_, Some(_)) => return early && focus.is_some_and(|focus| keys.forward(&focus)),
+                (key, None) if enters(key) || spaces(key) => {
+                    let button = focus.filter(|focus| focus.is::<gtk::Button>());
+                    return early || button.is_some_and(|button| press(&button));
+                }
                 _ => return false,
             };
             answer(&answered, &window, at);

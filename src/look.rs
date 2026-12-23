@@ -117,6 +117,24 @@ fn down(key: gdk::Key) -> Option<i32> {
     }
 }
 
+fn enters(key: gdk::Key) -> bool {
+    use gdk::Key;
+    matches!(key, Key::Return | Key::KP_Enter | Key::ISO_Enter)
+}
+
+fn spaces(key: gdk::Key) -> bool {
+    matches!(key, gdk::Key::space | gdk::Key::KP_Space)
+}
+
+fn press(widget: &gtk::Widget) -> bool {
+    match widget.downcast_ref::<gtk::Button>() {
+        Some(button) if button.is_sensitive() => button.emit_clicked(),
+        Some(_) => return false,
+        None => return widget.activate(),
+    }
+    true
+}
+
 trait Weakly<T> {
     fn with<R: Default>(&self, act: impl FnOnce(T) -> R) -> R;
 }

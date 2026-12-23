@@ -2,7 +2,7 @@ use gtk::prelude::*;
 use gtk4 as gtk;
 
 use super::{Control, Row};
-use crate::look::{Hint, Weakly, caption};
+use crate::look::{Hint, Weakly, caption, press};
 use crate::words::t;
 
 struct Press(gtk::Button);
@@ -27,7 +27,7 @@ impl Control for Press {
 
     fn activate(&self, row: &Row) {
         if self.0.get_visible() {
-            self.0.activate();
+            press(self.0.upcast_ref());
         } else {
             row.report(String::new());
         }
