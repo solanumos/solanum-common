@@ -53,6 +53,7 @@ struct Inner {
     waits: RefCell<Option<glib::SourceId>>,
     glides: RefCell<Option<gtk::TickCallbackId>>,
     rest: Cell<Rest>,
+    kept: Cell<Option<Span>>,
     fingers: Cell<bool>,
     placing: Cell<bool>,
     mending: Cell<bool>,
@@ -95,6 +96,7 @@ impl Slide {
             waits: RefCell::default(),
             glides: RefCell::default(),
             rest: Cell::default(),
+            kept: Cell::default(),
             fingers: Cell::new(false),
             placing: Cell::new(false),
             mending: Cell::new(false),
@@ -133,6 +135,7 @@ impl Slide {
             true => Rest::Nowhere,
             false => Rest::Top,
         });
+        self.0.kept.set(None);
         self.0.place(value);
         self.0.laid();
     }
@@ -145,6 +148,7 @@ impl Slide {
     }
 
     pub(super) fn show(&self, around: Span, own: Span) {
+        self.0.kept.set(Some(own));
         if self.0.touched() {
             return;
         }
@@ -323,9 +327,22 @@ impl Inner {
             }
             (Rest::Top, _) => Some(0.0),
             (Rest::Middle, Some(held)) => Some(self.middle(held)),
-            _ => self.goal().filter(|_| still),
+            _ => {
+                let pushed = stops.held.and_then(|held| self.pushed(held));
+                pushed.or_else(|| self.goal().filter(|_| still))
+            }
         };
+        self.kept.set(stops.held);
         goal.into_iter().for_each(|goal| self.place(goal));
+    }
+
+    fn pushed(&self, held: Span) -> Option<f64> {
+        let along = self.along();
+        let (value, page) = (along.value(), along.page_size());
+        let before = self.kept.get()?;
+        let seen = before.0 >= value - HAIR && before.1 <= value + page + HAIR;
+        let by = held.0 - before.0;
+        (seen && by.abs() > HAIR).then_some(value + by)
     }
 
     fn laid(self: &Rc<Self>) {
