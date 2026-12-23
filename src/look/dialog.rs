@@ -98,6 +98,24 @@ fn listed(buttons: &gtk::Box) {
     }
 }
 
+fn follow(parent: &gtk::Window, window: &gtk::Window) {
+    let weak = window.downgrade();
+    let id = parent.connect_unrealize(move |parent| {
+        if !gtk::Window::list_toplevels().contains(parent.upcast_ref()) {
+            weak.with(|window| {
+                window.close();
+                window.destroy();
+            });
+        }
+    });
+    let (parent, id) = (parent.downgrade(), RefCell::new(Some(id)));
+    window.connect_unrealize(move |_| {
+        if let (Some(parent), Some(id)) = (parent.upgrade(), id.take()) {
+            parent.disconnect(id);
+        }
+    });
+}
+
 fn answer(done: &Done, window: &gtk::Window, at: Option<usize>) {
     let done = done.take();
     if let Some(done) = done {
@@ -122,6 +140,7 @@ fn ask(
         .build();
     window.add_css_class("dialog");
     super::layer::above(parent.as_ref(), &window);
+    follow(parent.as_ref(), &window);
     let done: Done = Rc::new(RefCell::new(Some(Box::new(done))));
     let (question, rest) = parts(text);
     let wide = wide(parent.as_ref());
