@@ -51,16 +51,26 @@ impl Frame {
         Stops { at, held }
     }
 
-    fn kept(&self, sheet: &Slide) -> Option<Span> {
-        let focus = self.focused()?;
-        if !focus.is_ancestor(&self.inner.sections) {
-            return None;
+    fn within(&self) -> Option<gtk::Widget> {
+        let own = self.inner.sections.native();
+        let mut focus = self.focused()?;
+        while focus.native() != own {
+            focus = focus.native()?.upcast::<gtk::Widget>().parent()?;
         }
+        focus.is_ancestor(&self.inner.sections).then_some(focus)
+    }
+
+    fn kept(&self, sheet: &Slide) -> Option<Span> {
+        let focus = self.within()?;
         let low = sheet.view().vadjustment().page_size() / 3.0;
         let row = focus.ancestor(Row::static_type());
         let row = row.and_then(|row| sheet.span(&row));
         let row = row.filter(|(top, end)| end - top <= low);
-        row.or_else(|| sheet.span(&focus))
+        let air = if focus.is::<Row>() { 0.0 } else { NEAR };
+        row.or_else(|| {
+            let (top, end) = sheet.span(&focus)?;
+            Some((top - air, end + air))
+        })
     }
 
     pub(super) fn follow(&self) {
