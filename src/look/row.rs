@@ -409,6 +409,7 @@ impl Row {
 
     fn report(&self, value: String) {
         self.state().value.replace(value.clone());
+        self.describe();
         self.tell(&value);
     }
 
