@@ -44,7 +44,7 @@ pub(super) fn watch(window: &gtk::Window) {
         return;
     };
     let place: Rc<Place> = Rc::default();
-    let entered = place.clone();
+    let (entered, ended) = (place.clone(), place.clone());
     window.connect_realize(move |window| {
         let entered = entered.clone();
         if let Some(surface) = window.surface() {
@@ -76,6 +76,7 @@ pub(super) fn watch(window: &gtk::Window) {
     });
     let id = RefCell::new(Some(id));
     window.connect_destroy(move |_| {
+        ended.round.set(ended.round.get() + 1);
         if let Some(id) = id.take() {
             screens.disconnect(id);
         }
@@ -100,7 +101,9 @@ fn settle(window: &gtk::Window, place: &Rc<Place>, screen: Option<gdk::Monitor>)
             glib::timeout_future(SETTLED).await;
             let still = || weak.upgrade().filter(|_| place.round.get() == round);
             match still() {
-                Some(window) if !window.is_active() => window.set_visible(false),
+                Some(window) if window.is_mapped() && !window.is_active() => {
+                    window.set_visible(false);
+                }
                 _ => return,
             }
             place.away.set(true);
