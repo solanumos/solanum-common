@@ -2069,9 +2069,15 @@ impl Screen {
                 true => t(none, &[]),
                 false => ending.to_string(),
             };
-            seen.finish(Status::Fail);
-            if !failed {
-                seen.told(Status::Fail, why);
+            let mark = match ending.stopped && !ending.timed_out {
+                true if ending.left => Status::Warn,
+                true => Status::NotRun,
+                false => Status::Fail,
+            };
+            let said = mark == Status::NotRun && seen.last().is_some_and(|last| last.0 == mark);
+            seen.finish(mark);
+            if !failed && !said {
+                seen.told(mark, why);
             }
         }
         if !ending.errors.is_empty() {
