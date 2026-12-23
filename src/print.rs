@@ -357,6 +357,11 @@ impl Told {
                 self.passing(&shown);
             }
             Kind::Ok => self.said(Status::Pass, text),
+            Kind::Warn if !event.items.is_empty() => {
+                self.still();
+                self.spoke = true;
+                listed(Status::Warn, text);
+            }
             Kind::Warn => self.said(Status::Warn, text),
             Kind::Fail => self.said(Status::Fail, text),
             Kind::Skip => self.said(Status::NotRun, text),

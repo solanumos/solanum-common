@@ -1427,6 +1427,14 @@ impl Following {
             Some(running) => *running = step,
             None => self.steps.push(step),
         }
+        self.progress = None;
+    }
+
+    fn met(&mut self, text: String) {
+        let mut steps = self.steps.iter();
+        let running = steps.rposition(|step| matches!(step, Step::Mark(Status::Running, _)));
+        let at = running.unwrap_or(self.steps.len());
+        self.steps.insert(at, Step::Mark(Status::Warn, text));
     }
 
     fn last(&self) -> Option<(Status, &str)> {
@@ -1446,6 +1454,7 @@ impl Following {
             }
             Said::Done => self.finish(Status::Pass),
             Said::Ok => self.told(Status::Pass, text),
+            Said::Warn if !event.items.is_empty() => self.met(text),
             Said::Warn => self.told(Status::Warn, text),
             Said::Fail => self.told(Status::Fail, text),
             Said::Skip => self.told(Status::NotRun, text),
