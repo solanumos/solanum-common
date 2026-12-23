@@ -53,6 +53,7 @@ struct Inner {
     waits: RefCell<Option<glib::SourceId>>,
     glides: RefCell<Option<gtk::TickCallbackId>>,
     rest: Cell<Rest>,
+    keeps: Cell<bool>,
     kept: Cell<Option<Span>>,
     fingers: Cell<bool>,
     placing: Cell<bool>,
@@ -96,6 +97,7 @@ impl Slide {
             waits: RefCell::default(),
             glides: RefCell::default(),
             rest: Cell::default(),
+            keeps: Cell::new(false),
             kept: Cell::default(),
             fingers: Cell::new(false),
             placing: Cell::new(false),
@@ -120,6 +122,10 @@ impl Slide {
 
     pub fn stop_at(&self, found: impl Fn(&Slide) -> Stops + 'static) {
         self.0.stops.replace(Some(Rc::new(found)));
+    }
+
+    pub(super) fn keep(&self) {
+        self.0.keeps.set(true);
     }
 
     pub fn span(&self, widget: &impl IsA<gtk::Widget>) -> Option<Span> {
@@ -339,7 +345,7 @@ impl Inner {
     fn pushed(&self, held: Span) -> Option<f64> {
         let along = self.along();
         let (value, page) = (along.value(), along.page_size());
-        let before = self.kept.get()?;
+        let before = self.kept.get().filter(|_| self.keeps.get())?;
         let seen = before.0 >= value - HAIR && before.1 <= value + page + HAIR;
         let by = held.0 - before.0;
         (seen && by.abs() > HAIR).then_some(value + by)
