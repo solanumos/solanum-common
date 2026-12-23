@@ -19,6 +19,7 @@ const CHUNK: usize = 1 << 16;
 #[derive(Clone, Debug)]
 pub struct Limit {
     time: Duration,
+    grace: Duration,
     most: usize,
     input: Option<Vec<u8>>,
     env: Vec<(OsString, OsString)>,
@@ -195,10 +196,16 @@ impl Limit {
     pub(crate) fn of(time: Duration) -> Limit {
         Limit {
             time,
+            grace: GRACE,
             most: MOST,
             input: None,
             env: Vec::new(),
         }
+    }
+
+    pub fn grace(mut self, grace: Duration) -> Limit {
+        self.grace = grace;
+        self
     }
 
     pub fn most(mut self, bytes: usize) -> Limit {
@@ -339,11 +346,11 @@ impl Limit {
                     None if now >= at + DRAIN => {
                         signal(target, libc::SIGTERM);
                         termed = Some(now);
-                        Some(now + GRACE)
+                        Some(now + self.grace)
                     }
                     None => Some(at + DRAIN),
                     Some(term) => {
-                        let last = (at + DRAIN).max(term + GRACE);
+                        let last = (at + DRAIN).max(term + self.grace);
                         if now >= last {
                             break;
                         }
@@ -356,8 +363,8 @@ impl Limit {
                 }
                 Some(at + LATE)
             } else if let Some(at) = termed {
-                if now < at + GRACE {
-                    Some(at + GRACE)
+                if now < at + self.grace {
+                    Some(at + self.grace)
                 } else if signal(target, libc::SIGKILL) {
                     killed = Some(now);
                     Some(now + LATE)
@@ -369,7 +376,7 @@ impl Limit {
                     Some(at + grace)
                 } else if signal(target, libc::SIGTERM) {
                     termed = Some(now);
-                    Some(now + GRACE)
+                    Some(now + self.grace)
                 } else {
                     return Ok((ended, true));
                 }
