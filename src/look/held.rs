@@ -36,6 +36,10 @@ pub(super) fn listen(window: &gtk::Window) {
             HELD.set(None);
         }
     });
-    window.add_controller(keys);
+    window.add_controller(keys.clone());
+    window.connect_map(move |window| {
+        window.remove_controller(&keys);
+        window.add_controller(keys.clone());
+    });
     window.connect_is_active_notify(|_| HELD.set(None));
 }
