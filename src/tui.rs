@@ -34,6 +34,7 @@ const APART: usize = 3;
 pub const MARKS: usize = 11;
 const AIR: usize = 2;
 const FEW: usize = 8;
+const ABOVE: usize = 6;
 const FRAME: usize = 4;
 const JUMP: usize = 10;
 const LOW: usize = 10;
@@ -1444,6 +1445,16 @@ impl Following {
         })
     }
 
+    fn above(&self) -> Vec<String> {
+        let last = self.steps.iter().rev().map_while(|step| match step {
+            Step::Mark(Status::Warn, text) | Step::Words(text) => Some(text.clone()),
+            _ => None,
+        });
+        let mut last: Vec<String> = last.take(ABOVE).collect();
+        last.reverse();
+        last
+    }
+
     fn heard(&mut self, event: &Event) {
         let text = event.text.clone();
         match event.kind {
@@ -2007,13 +2018,15 @@ impl Screen {
             };
             if let Some(event) = event {
                 if event.kind.asks() {
+                    let above = seen.above();
+                    let above: Vec<&str> = above.iter().map(String::as_str).collect();
                     let given = match event.kind {
                         Said::Choose => {
                             let items: Vec<&str> = event.items.iter().map(String::as_str).collect();
-                            self.choose(&event.text, &[], &items)?
+                            self.choose(&event.text, &above, &items)?
                         }
                         Said::Password => self.password(&event.text)?,
-                        _ => self.input(&event.text, "")?,
+                        _ => self.input_as(&event.text, &above, "", &t("go on", &[]))?,
                     };
                     match given {
                         Some(text) => {
