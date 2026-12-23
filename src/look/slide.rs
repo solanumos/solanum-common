@@ -309,6 +309,8 @@ impl Inner {
 
     fn place(&self, value: f64) {
         self.halt();
+        self.view.set_kinetic_scrolling(false);
+        self.view.set_kinetic_scrolling(true);
         self.placing.set(true);
         self.along().set_value(value);
         self.placing.set(false);
