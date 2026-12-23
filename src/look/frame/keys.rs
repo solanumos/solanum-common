@@ -29,7 +29,11 @@ impl Frame {
         down.set_propagation_phase(gtk::PropagationPhase::Capture);
         let frame = self.weak();
         down.connect_key_pressed(move |_, key, _, _| {
-            glib::Propagation::from(key == gdk::Key::Down && frame.with(|frame| frame.enter_rows()))
+            glib::Propagation::from(
+                key == gdk::Key::Down
+                    && frame
+                        .with(|frame| frame.enter_rows() || !frame.inner.search.text().is_empty()),
+            )
         });
         inner.search.add_controller(down);
         let keys = gtk::EventControllerKey::new();

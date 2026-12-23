@@ -51,16 +51,20 @@ impl Frame {
             .as_ref()
             .is_some_and(|focus| focus.is::<gtk::Editable>());
         let own = focus.as_ref().and_then(|focus| self.own(focus));
+        let found = !self.rows().is_empty();
         if inner.plain {
             let pairs = match (&row, own) {
                 (_, Some(own)) => own,
                 (Some(row), None) if typing || inner.slim => row.hints(typing),
                 (Some(row), None) => [said(&[("Up Down", "move")]), row.hints(false)].concat(),
-                (None, None) if searching => said(&[("Down", "results"), ("Esc", "clear")]),
+                (None, None) if searching && found => {
+                    said(&[("Down", "results"), ("Esc", "clear")])
+                }
+                (None, None) if searching => said(&[("Esc", "clear")]),
                 (None, None) => Vec::new(),
             };
             let strip = inner.hints.widget();
-            let kept = strip.get_visible() && !self.rows().is_empty();
+            let kept = strip.get_visible() && found;
             strip.set_visible(!pairs.is_empty() || kept);
             self.tell(&pairs, &[]);
             return;
@@ -70,7 +74,7 @@ impl Frame {
             (_, Some(own)) => own,
             (Some(row), None) => [said(&[("Up Down", "move")]), row.hints(false)].concat(),
             (None, None) if listing => said(&[("Up Down", "pages"), ("Enter", "open")]),
-            (None, None) if searching => said(&[("Down", "results")]),
+            (None, None) if searching && found => said(&[("Down", "results")]),
             (None, None) => Vec::new(),
         };
         let (sheet, pairs): (Vec<Hint>, Vec<Hint>) =
