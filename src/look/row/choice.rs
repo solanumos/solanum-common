@@ -6,6 +6,7 @@ use gtk4 as gtk;
 
 use super::{BESIDE, Control, Row};
 use crate::look::{Hint, Weakly, across, caption, press, said};
+use crate::words::t;
 
 const LONGEST: i32 = 20;
 const LEAST: i32 = 12;
@@ -35,8 +36,9 @@ impl Choice {
 
     fn fill(&self, choices: &[(&str, &str)], value: Option<&str>) -> bool {
         let kept = value.is_some_and(|value| choices.iter().any(|(each, _)| *each == value));
+        let unset = t("Not set", &[]);
         let all: Vec<(&str, &str)> = (!kept)
-            .then_some(("", ""))
+            .then_some(("", unset.as_str()))
             .into_iter()
             .chain(choices.iter().copied())
             .collect();
