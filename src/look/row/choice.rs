@@ -204,9 +204,10 @@ impl Row {
                 if row.state().quiet.get() {
                     return;
                 }
-                let (mut value, mut picked) = (None, true);
+                let (mut value, mut picked, mut blank) = (None, true, false);
                 row.with::<Choice>(|choice| {
                     picked = choice.picked();
+                    blank = choice.blank.get();
                     value = choice
                         .values
                         .borrow()
@@ -215,6 +216,7 @@ impl Row {
                 });
                 match value {
                     Some(_) if !picked => row.unpick(),
+                    Some(value) if !blank && value == row.value() => {}
                     Some(value) => {
                         row.report(value);
                         row.settle();
