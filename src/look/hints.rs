@@ -67,8 +67,11 @@ mod imp {
             let high = if stacked(&pair, size) {
                 tall(&pair[0], size) + LINE + tall(&pair[1], size)
             } else {
-                let side = if size < 0 { 0 } else { aside(always.1) };
-                tall(&pair[0], size - side).max(tall(&pair[1], -1))
+                let room = match size < 0 {
+                    true => size,
+                    false => (size - aside(always.1)).max(0),
+                };
+                tall(&pair[0], room).max(tall(&pair[1], -1))
             };
             (high, high, -1, -1)
         }
@@ -91,8 +94,9 @@ mod imp {
                 place(own, [0, 0, width, top]);
                 place(always, [0, top + LINE, width, height - top - LINE]);
             } else {
-                let side = wide(always).1;
-                place(own, [0, 0, width - aside(side), height]);
+                let (least, usual) = wide(always);
+                let side = usual.min(width).max(least);
+                place(own, [0, 0, (width - aside(side)).max(0), height]);
                 place(always, [width - side, 0, side, height]);
             }
         }
