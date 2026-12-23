@@ -26,6 +26,7 @@ struct Click {
     place: (f64, f64),
     when: Moment,
     down: bool,
+    rest: bool,
 }
 
 thread_local! {
@@ -69,6 +70,7 @@ pub fn spent() {
     let held = CLICK.with_borrow_mut(|click| {
         let click = click.as_mut().filter(|click| click.down)?;
         click.down = false;
+        click.rest = true;
         click.window.upgrade()
     });
     if let Some(window) = held {
@@ -109,17 +111,19 @@ fn pressed(window: &gtk::Window, event: &gdk::Event) -> bool {
         place,
         when,
         down: !rest,
+        rest,
     };
     CLICK.replace(Some(click));
     rest
 }
 
-fn released() {
+fn released() -> bool {
     CLICK.with_borrow_mut(|click| {
-        if let Some(click) = click {
+        click.as_mut().is_some_and(|click| {
             click.down = false;
-        }
-    });
+            click.rest
+        })
+    })
 }
 
 fn clicks(window: &gtk::Window) -> gtk::EventController {
@@ -129,10 +133,7 @@ fn clicks(window: &gtk::Window) -> gtk::EventController {
         use gdk::EventType::{ButtonPress, ButtonRelease, TouchBegin, TouchCancel, TouchEnd};
         glib::Propagation::from(match event.event_type() {
             ButtonPress | TouchBegin => weak.with(|window| pressed(&window, event)),
-            ButtonRelease | TouchEnd | TouchCancel => {
-                released();
-                false
-            }
+            ButtonRelease | TouchEnd | TouchCancel => released(),
             _ => false,
         })
     });
