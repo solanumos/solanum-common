@@ -18,6 +18,7 @@ pub use dialog::{choose, confirm, input, input_as, password, password_as};
 pub use frame::{Frame, Heading, Page, SIDE, WeakPage};
 pub use gtk4 as gtk;
 pub use gtk4_layer_shell as layer_shell;
+pub use held::spent;
 pub use hints::Hints;
 pub use layer::{Edge, Layer, layer, reserve};
 pub use marks::{Mark, Tone, dither, hatch};

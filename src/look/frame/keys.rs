@@ -51,8 +51,10 @@ impl Frame {
         });
         self.root.add_controller(escape);
         let frame = self.weak();
-        self.root
-            .connect_map(move |_| frame.with(|frame| frame.watch()));
+        self.root.connect_map(move |_| {
+            frame.with(|frame| frame.watch());
+            crate::look::spent();
+        });
     }
 
     fn shortcut(&self, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {

@@ -358,8 +358,9 @@ impl Frame {
             inner.sidebar.select_row(Some(&page.0.entry));
         }
         self.layout();
-        if let Some(sheet) = inner.sheet.as_ref().filter(|_| changed) {
-            sheet.to(0.0);
+        if changed {
+            super::spent();
+            inner.sheet.iter().for_each(|sheet| sheet.to(0.0));
         }
         inner.pane.follow();
         let picked = inner.picked.borrow().clone();
