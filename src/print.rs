@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::env;
 use std::io::{self, IsTerminal, Write};
 
+pub use crate::clock::when;
 use crate::events::{self, Event, Kind};
 use crate::status::{Status, console};
 use crate::text::{pad, wide, wrapped};
@@ -13,10 +14,6 @@ const CELL: usize = 44;
 const MARKS: usize = 11;
 const BAR: u64 = 24;
 const GAP: &str = "  ";
-const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
 
 fn width() -> Option<usize> {
     let mut size: libc::winsize = unsafe { std::mem::zeroed() };
@@ -190,25 +187,6 @@ pub fn pairs(indent: usize, rows: &[(String, String)]) {
             }
         }
     }
-}
-
-pub fn when(at: i64) -> String {
-    let time: libc::time_t = at;
-    let mut parts: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&time, &mut parts) };
-    let named = |names: &[&str], at: libc::c_int| {
-        let at = usize::try_from(at).unwrap_or(0).min(names.len() - 1);
-        t(names[at], &[])
-    };
-    format!(
-        "{} {} {} {} {:02}:{:02}",
-        named(&DAYS, parts.tm_wday),
-        parts.tm_mday,
-        named(&MONTHS, parts.tm_mon),
-        parts.tm_year + 1900,
-        parts.tm_hour,
-        parts.tm_min
-    )
 }
 
 pub fn size(bytes: u64) -> String {
