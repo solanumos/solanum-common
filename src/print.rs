@@ -1,7 +1,8 @@
+use std::borrow::Cow;
 use std::env;
 use std::io::{self, IsTerminal, Write};
 
-use crate::events::{Event, Kind};
+use crate::events::{self, Event, Kind};
 use crate::status::{Status, console};
 use crate::text::{pad, wide, wrapped};
 use crate::words::t;
@@ -48,16 +49,23 @@ fn plain(text: &str) -> String {
     text.to_string()
 }
 
+fn seen(text: &str) -> Cow<'_, str> {
+    match io::stdout().is_terminal() {
+        true => events::clean(text),
+        false => Cow::Borrowed(text),
+    }
+}
+
 fn flowed(text: &str, indent: usize) -> Vec<String> {
-    let text = text.trim_end();
+    let text = text.trim_end().split('\n').map(seen);
     let Some(width) = width() else {
-        return text.split('\n').map(String::from).collect();
+        return text.map(Cow::into_owned).collect();
     };
     let room = width.min(TEXT + indent).saturating_sub(indent).max(24);
     let mut lines = Vec::new();
-    for line in text.split('\n') {
+    for line in text {
         let longest = line.split(' ').map(wide).max().unwrap_or(0);
-        lines.extend(wrapped(line, room.max(longest)));
+        lines.extend(wrapped(&line, room.max(longest)));
     }
     lines
 }
@@ -142,16 +150,21 @@ pub fn listed(status: Status, text: &str) {
 }
 
 pub fn columns<Cell: AsRef<str>>(indent: usize, rows: &[Vec<Cell>]) {
+    let clean = |row: &Vec<Cell>| {
+        let cells = row.iter().map(|cell| seen(cell.as_ref()).into_owned());
+        cells.collect::<Vec<_>>()
+    };
+    let rows: Vec<Vec<String>> = rows.iter().map(clean).collect();
     let count = rows.iter().map(Vec::len).max().unwrap_or(0);
     let widest = |at: usize| {
         let cells = rows.iter().filter_map(|row| row.get(at));
-        let cells = cells.map(|cell| wide(cell.as_ref()));
+        let cells = cells.map(|cell| wide(cell));
         cells.filter(|wide| *wide <= CELL).max().unwrap_or(0)
     };
     let widths: Vec<usize> = (0..count).map(widest).collect();
-    for row in rows {
+    for row in &rows {
         let cells = row.iter().zip(&widths);
-        let cells = cells.map(|(cell, width)| pad(cell.as_ref(), *width));
+        let cells = cells.map(|(cell, width)| pad(cell, *width));
         let line = cells.collect::<Vec<_>>().join(GAP);
         println!("{}{}", " ".repeat(indent), line.trim_end());
     }
@@ -161,14 +174,15 @@ pub fn pairs(indent: usize, rows: &[(String, String)]) {
     let start = " ".repeat(indent);
     if !lit() {
         for (name, value) in rows {
-            println!("{start}{name}: {value}");
+            let value: Vec<Cow<str>> = value.split('\n').map(seen).collect();
+            println!("{start}{}: {}", seen(name), value.join("\n"));
         }
         return;
     }
-    let names = rows.iter().map(|(name, _)| wide(name));
+    let names = rows.iter().map(|(name, _)| wide(&seen(name)));
     let widest = names.filter(|wide| *wide <= CELL).max().unwrap_or(0);
     for (name, value) in rows {
-        let name = format!("{start}{}{GAP}", pad(name, widest));
+        let name = format!("{start}{}{GAP}", pad(&seen(name), widest));
         for (at, line) in flowed(value, wide(&name)).iter().enumerate() {
             match at {
                 0 => println!("{name}{line}"),
@@ -320,7 +334,7 @@ impl Told {
         self.still();
         let room = width().unwrap_or(80).saturating_sub(1);
         let mut line = String::new();
-        for letter in text.chars() {
+        for letter in events::clean(text).chars() {
             let mut next = line.clone();
             next.push(letter);
             if wide(&next) > room {
