@@ -125,6 +125,10 @@ impl Frame {
             self.list_pages(false);
             return true;
         }
+        let typed = self.inner.search.text().trim().to_lowercase();
+        if *self.inner.asked.borrow() != typed {
+            self.layout();
+        }
         let last = self.inner.last.upgrade();
         let rows = self.rows();
         match last.filter(|row| rows.contains(row)) {

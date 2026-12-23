@@ -265,15 +265,29 @@ impl Frame {
                 frame.list_pages(!listed);
             });
         });
-        if inner.plain {
-            let frame = self.weak();
-            inner.search.connect_changed(move |search| {
-                let typed = !search.text().is_empty();
-                if !typed && search.focus_child().is_some() {
-                    frame.with(|frame| frame.enter_rows());
+        let frame = self.weak();
+        inner.search.connect_changed(move |search| {
+            let typed = !search.text().is_empty();
+            frame.with(|frame| {
+                if frame.inner.plain {
+                    if !typed && search.focus_child().is_some() {
+                        frame.enter_rows();
+                    }
+                    search.set_visible(typed);
                 }
-                search.set_visible(typed);
+                if typed {
+                    frame.seek();
+                }
             });
+        });
+    }
+
+    fn seek(&self) {
+        let search = &self.inner.search;
+        let focus = self.focused();
+        if !focus.is_some_and(|focus| focus.is_ancestor(search)) {
+            search.grab_focus();
+            search.set_position(-1);
         }
     }
 
@@ -464,13 +478,6 @@ impl Frame {
             inner.title.set_text(&t("Search", &[]));
             inner.sidebar.unselect_all();
             self.list_pages(false);
-            if !self
-                .focused()
-                .is_some_and(|focus| focus.is_ancestor(&inner.search))
-            {
-                inner.search.grab_focus();
-                inner.search.set_position(-1);
-            }
         }
         if let Some(page) = page {
             inner.title.set_text(&page.0.label);
