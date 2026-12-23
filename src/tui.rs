@@ -9,7 +9,7 @@ use std::sync::{Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event as Input, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
+use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{cursor, execute};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -54,8 +54,10 @@ const PLAIN: [(&str, &str); 7] = [
     ("→", ">"),
 ];
 const LEAVE: &[u8] = b"\x1b[?1049l\x1b[?25h";
+const WIPE: &[u8] = b"\x1b[H\x1b[J";
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static BARE: AtomicBool = AtomicBool::new(false);
 static SAVED: OnceLock<libc::termios> = OnceLock::new();
 
 type Changed = Rc<dyn Fn(&str, &mut Screen)>;
@@ -1311,9 +1313,16 @@ impl Notice {
     }
 }
 
+fn leave() -> io::Result<()> {
+    if console() {
+        execute!(io::stdout(), Clear(ClearType::All), cursor::MoveTo(0, 0))?;
+    }
+    execute!(io::stdout(), LeaveAlternateScreen, cursor::Show)
+}
+
 fn restore() {
     let _ = terminal::disable_raw_mode();
-    let _ = execute!(io::stdout(), LeaveAlternateScreen, cursor::Show);
+    let _ = leave();
 }
 
 extern "C" fn ended(signal: libc::c_int) {
@@ -1321,7 +1330,13 @@ extern "C" fn ended(signal: libc::c_int) {
         if let Some(saved) = SAVED.get() {
             unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, saved) };
         }
-        unsafe { libc::write(libc::STDOUT_FILENO, LEAVE.as_ptr().cast(), LEAVE.len()) };
+        let write = |bytes: &[u8]| unsafe {
+            libc::write(libc::STDOUT_FILENO, bytes.as_ptr().cast(), bytes.len())
+        };
+        if BARE.load(Ordering::SeqCst) {
+            write(WIPE);
+        }
+        write(LEAVE);
     }
     unsafe {
         libc::signal(signal, libc::SIG_DFL);
@@ -1337,6 +1352,7 @@ fn settings() -> Option<libc::termios> {
 fn guarded() {
     static HOOK: Once = Once::new();
     HOOK.call_once(|| {
+        BARE.store(console(), Ordering::SeqCst);
         if let Some(saved) = settings() {
             let _ = SAVED.set(saved);
         }
@@ -1856,7 +1872,7 @@ impl Screen {
     fn suspend(&mut self) -> io::Result<()> {
         terminal::disable_raw_mode()?;
         self.kept = settings();
-        execute!(io::stdout(), LeaveAlternateScreen, cursor::Show)
+        leave()
     }
 
     fn resume(&mut self) -> io::Result<()> {
