@@ -22,7 +22,7 @@ impl Status {
             (Status::Running, false) => "▩",
             (Status::NotRun, false) => "□",
             (Status::Pass, true) => "█",
-            (Status::Fail, true) => "▓",
+            (Status::Fail, true) => "×",
             (Status::Warn | Status::Running, true) => "▒",
             (Status::NotRun, true) => "░",
         }
