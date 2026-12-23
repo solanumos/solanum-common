@@ -5,6 +5,7 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 
+use super::password::Password;
 use super::room::grown;
 use super::{Weakly, caption, enters, press, spaces};
 use crate::words::t;
@@ -301,14 +302,13 @@ pub fn password_as(
     answer: &str,
     answered: impl FnOnce(Option<String>) + 'static,
 ) {
-    let entry = gtk::PasswordEntry::builder().show_peek_icon(true).build();
-    entry.update_property(&[gtk::accessible::Property::Label(text)]);
-    let field = entry.clone();
-    let done = move |at: Option<usize>| answered(at.map(|_| field.text().to_string()));
+    let field = Password::new(text);
+    let typed = field.clone();
+    let done = move |at: Option<usize>| answered(at.map(|_| typed.text()));
     let answers = Answers {
         words: &[answer],
         main: true,
         safe: true,
     };
-    ask(parent, text, Some(entry.upcast_ref()), answers, done);
+    ask(parent, text, Some(field.widget()), answers, done);
 }

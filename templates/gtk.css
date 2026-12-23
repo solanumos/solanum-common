@@ -179,6 +179,18 @@ entry > text > placeholder {
   color: var(--soft);
 }
 
+entry > letters {
+  font-family: "{{ code }}", monospace;
+}
+
+entry.shown > text,
+entry.shown > text > selection {
+  font-family: "{{ code }}", monospace;
+  background-color: transparent;
+  color: transparent;
+  caret-color: transparent;
+}
+
 entry > image {
   -gtk-icon-size: 16px;
   color: {{ fg-2 }};
