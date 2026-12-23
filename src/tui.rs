@@ -21,7 +21,7 @@ use ratatui::widgets::Paragraph;
 use crate::awk;
 use crate::events::{self, Ending, Event, Events, Kind as Said};
 use crate::print::{bar, squares};
-use crate::privilege::{self, Root};
+use crate::privilege::{self, DISMISSED, NOT_ALLOWED, Root};
 use crate::status::{Status, console};
 use crate::text::{cut, pad, wide, wrapped};
 use crate::words::t;
@@ -2054,7 +2054,9 @@ impl Screen {
                 }
             }
         }
+        let unheard = events.pkexec && !events.spoke;
         let ending = events.end();
+        let refused = unheard && matches!(ending.code, Some(DISMISSED | NOT_ALLOWED));
         seen.progress = None;
         seen.ended = Some(ending.ok());
         if ending.ok() {
@@ -2062,9 +2064,14 @@ impl Screen {
         } else {
             let mut marks = seen.steps.iter();
             let failed = marks.any(|step| matches!(step, Step::Mark(Status::Fail, _)));
+            let none = "No administrator allowed it, so nothing changed";
+            let why = match refused {
+                true => t(none, &[]),
+                false => ending.to_string(),
+            };
             seen.finish(Status::Fail);
             if !failed {
-                seen.told(Status::Fail, ending.to_string());
+                seen.told(Status::Fail, why);
             }
         }
         if !ending.errors.is_empty() {
