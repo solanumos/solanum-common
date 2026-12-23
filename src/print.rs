@@ -333,6 +333,13 @@ impl Told {
         self.moving = true;
     }
 
+    fn again(&mut self) {
+        if let Some(text) = &self.busy {
+            let line = format!("{}{text}", tag(Status::Running, MARKS));
+            self.passing(&line);
+        }
+    }
+
     fn settle(&mut self, status: Status) {
         self.still();
         if let Some(text) = self.busy.take() {
@@ -348,8 +355,8 @@ impl Told {
         match event.kind {
             Kind::Busy => {
                 self.settle(Status::Pass);
-                self.passing(&format!("{}{text}", tag(Status::Running, MARKS)));
                 self.busy = Some(text.to_string());
+                self.again();
             }
             Kind::Done => self.settle(Status::Pass),
             Kind::Progress => {
@@ -361,6 +368,7 @@ impl Told {
                 self.still();
                 self.spoke = true;
                 listed(Status::Warn, text);
+                self.again();
             }
             Kind::Warn => self.said(Status::Warn, text),
             Kind::Fail => self.said(Status::Fail, text),
@@ -382,6 +390,7 @@ impl Told {
             Kind::Note => {
                 self.still();
                 aside(MARKS, text);
+                self.again();
             }
             Kind::Text => self.plain(text),
             Kind::Log | Kind::Choose | Kind::Input | Kind::Password => {}
@@ -400,6 +409,7 @@ impl Told {
         self.still();
         self.spoke = true;
         line(0, text);
+        self.again();
     }
 
     pub fn end(&mut self, ok: bool) {
