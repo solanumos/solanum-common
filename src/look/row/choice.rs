@@ -121,6 +121,12 @@ impl Control for Choice {
             .unwrap_or_default()
     }
 
+    fn told(&self) -> String {
+        let labels = self.labels.borrow();
+        let picked = labels.get(self.menu.selected() as usize);
+        picked.cloned().unwrap_or_default()
+    }
+
     fn sentence(&self) -> i32 {
         BESIDE
     }
@@ -220,6 +226,7 @@ impl Row {
         if let Some(popover) = popover {
             row.hold(&popover);
         }
+        row.describe();
         row
     }
 
@@ -232,6 +239,7 @@ impl Row {
             let left = if kept { value.clone() } else { String::new() };
             self.state().value.replace(left);
         });
+        self.describe();
         kept
     }
 
