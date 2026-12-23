@@ -330,19 +330,25 @@ impl Inner {
             return None;
         }
         let stops = self.stops();
-        let below = stops.at.iter().rev().find(|stop| **stop <= value + HAIR)?;
-        let above = stops.at.iter().find(|stop| **stop > value + HAIR)?;
-        if value - below < HAIR || above - below > page / 3.0 {
+        let (below, above) = self.between(&stops.at, value)?;
+        if value - below < HAIR {
             return None;
         }
         let up = value - below <= above - value;
         let up = match stops.held {
             Some((top, end)) if top >= value - HAIR && end <= value + page + HAIR => {
-                (up || top < *above) && end <= below + page
+                (up || top < above) && end <= below + page
             }
             _ => up,
         };
-        Some(if up { *below } else { *above })
+        Some(if up { below } else { above })
+    }
+
+    fn between(&self, stops: &[f64], value: f64) -> Option<Span> {
+        let below = stops.iter().rev().find(|stop| **stop <= value + HAIR)?;
+        let above = stops.iter().find(|stop| **stop > value + HAIR)?;
+        let near = above - below <= self.along().page_size() / 3.0;
+        near.then_some((*below, *above))
     }
 
     fn sight(self: &Rc<Self>, from: f64, around: Span, own: Span) -> f64 {
@@ -386,13 +392,13 @@ impl Inner {
         let along = self.along();
         let value = along.value();
         let goal = value + whole * TURN;
-        let stops = self.stops().at.into_iter();
-        let onward = stops.filter(|stop| (stop - value) * whole > HAIR);
-        let nearest = onward.min_by(|one, other| {
-            let away = |stop: &f64| (stop - goal).abs();
-            away(one).total_cmp(&away(other))
-        });
-        let near = nearest.filter(|stop| (stop - value).abs() < along.page_size() / 2.0);
+        let stops = self.stops().at;
+        let settles = self.between(&stops, goal).is_some();
+        let away = |stop: &f64| (stop - goal).abs();
+        let onward = stops.into_iter();
+        let onward = onward.filter(|stop| (stop - value) * whole > HAIR);
+        let nearest = onward.min_by(|one, other| away(one).total_cmp(&away(other)));
+        let near = nearest.filter(|stop| settles || away(stop) < TURN);
         self.rest.set(Rest::Nowhere);
         self.place(near.unwrap_or(goal));
         true
