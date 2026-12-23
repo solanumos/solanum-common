@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, OsStr};
 use std::fmt;
@@ -181,16 +182,10 @@ fn space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r')
 }
 
-fn include(line: &[u8]) -> Option<&[u8]> {
-    let start = line.iter().position(|&byte| !space(byte))?;
-    let rest = line[start..].strip_prefix(b"include")?;
-    let gap = rest.iter().take_while(|&&byte| space(byte)).count();
-    if gap == 0 {
-        return None;
-    }
-    let rest = &rest[gap..];
-    let end = rest.iter().rposition(|&byte| !space(byte))?;
-    Some(&rest[..=end])
+fn after<'a>(word: &str, line: &'a [u8]) -> Option<&'a [u8]> {
+    let (first, rest) = line.trim_ascii().split_at_checked(word.len())?;
+    let apart = rest.first().is_some_and(|&byte| space(byte));
+    (apart && first.eq_ignore_ascii_case(word.as_bytes())).then(|| rest.trim_ascii_start())
 }
 
 fn refused(pattern: &[u8]) -> bool {
@@ -261,9 +256,11 @@ fn variables(text: &[u8]) -> Vec<u8> {
     done
 }
 
+#[derive(Default)]
 struct Expansion {
     seen: HashSet<Vec<u8>>,
     lines: Vec<Vec<u8>>,
+    set: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 impl Expansion {
@@ -280,16 +277,52 @@ impl Expansion {
             if line.last() == Some(&b'\r') {
                 line.pop();
             }
-            match include(&line) {
+            match after("include", &line) {
                 Some(rest) if depth < DEPTH => self.include(file, rest, depth),
-                _ => self.lines.push(line),
+                _ => {
+                    self.keep(&line);
+                    self.lines.push(line);
+                }
             }
         }
     }
 
+    fn keep(&mut self, line: &[u8]) {
+        let Some(rest) = after("set", line).filter(|rest| rest.starts_with(b"$")) else {
+            return;
+        };
+        let end = rest.iter().position(|&byte| space(byte));
+        let (name, value) = rest.split_at(end.unwrap_or(rest.len()));
+        let value = self.replaced(value.trim_ascii_start());
+        self.set.retain(|(each, _)| each != name);
+        self.set.push((name.to_vec(), value));
+        self.set.sort_by_key(|(name, _)| Reverse(name.len()));
+    }
+
+    fn replaced(&self, text: &[u8]) -> Vec<u8> {
+        let mut done = Vec::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(at) = rest.iter().position(|&byte| byte == b'$') {
+            done.extend_from_slice(&rest[..at]);
+            rest = &rest[at..];
+            let escaped = done.ends_with(b"\\") && !done.ends_with(b"\\\\");
+            let mut set = self.set.iter().filter(|_| !escaped);
+            let (value, length) = match set.find(|(name, _)| rest.starts_with(name)) {
+                _ if !escaped && rest.starts_with(b"$$") => (b"$".as_slice(), 2),
+                Some((name, value)) => (value.as_slice(), name.len()),
+                None => (b"$".as_slice(), 1),
+            };
+            done.extend_from_slice(value);
+            rest = &rest[length..];
+        }
+        done.extend_from_slice(rest);
+        done
+    }
+
     fn include(&mut self, file: &[u8], rest: &[u8], depth: usize) {
         let quote = |byte: &u8| matches!(byte, b'"' | b'\'');
-        let mut rest = rest;
+        let rest = self.replaced(rest);
+        let mut rest = rest.as_slice();
         if rest.first().is_some_and(quote) {
             rest = &rest[1..];
         }
@@ -404,7 +437,7 @@ fn word_off(text: &str) -> &str {
 }
 
 fn set_value(record: &str) -> Option<&str> {
-    let rest = record.strip_prefix("set")?;
+    let rest = record.get(3..)?;
     let gap = rest.len() - rest.trim_start_matches(blank).len();
     if gap == 0 {
         return None;
@@ -434,11 +467,12 @@ impl Keys {
             self.name = name.trim_start_matches(blank).to_string();
             return;
         }
-        if field(1) == "set" && field(2).starts_with('$') {
+        let first = field(1).to_ascii_lowercase();
+        if first == "set" && field(2).starts_with('$') {
             let value = set_value(record).unwrap_or(record);
             self.vars.insert(field(2).to_string(), value.to_string());
         }
-        let kind = field(1).strip_prefix("un").unwrap_or(field(1));
+        let kind = first.strip_prefix("un").unwrap_or(&first);
         if matches!(kind, "bindsym" | "bindcode" | "bindgesture") {
             let mut at = 2;
             let mut flags = String::new();
@@ -451,10 +485,10 @@ impl Keys {
             for _ in 0..at {
                 command = word_off(command);
             }
-            let gone = field(1).starts_with("un");
+            let gone = first.starts_with("un");
             self.take(kind, field(at), &flags, command, gone);
         }
-        if field(1) == "floating_modifier" {
+        if first == "floating_modifier" {
             let chord = format!("{}+Drag", field(2));
             self.take("bindsym", &chord, "", "", false);
         }
@@ -584,7 +618,7 @@ pub fn bindings() -> Vec<Binding> {
     };
     let mut expansion = Expansion {
         seen: HashSet::from([real]),
-        lines: Vec::new(),
+        ..Expansion::default()
     };
     expansion.file(&config, 0);
     let mut keys = Keys::default();
