@@ -7,6 +7,7 @@ use gtk::{gdk, glib};
 use gtk4 as gtk;
 
 const STILL: Duration = Duration::from_millis(150);
+const RESTING: Duration = Duration::from_millis(850);
 const SEEN: Duration = Duration::from_millis(600);
 const GLIDE: f64 = 200_000.0;
 const TURN: f64 = 96.0;
@@ -52,6 +53,7 @@ struct Inner {
     waits: RefCell<Option<glib::SourceId>>,
     glides: RefCell<Option<gtk::TickCallbackId>>,
     rest: Cell<Rest>,
+    fingers: Cell<bool>,
     placing: Cell<bool>,
     mending: Cell<bool>,
     turned: Cell<f64>,
@@ -93,6 +95,7 @@ impl Slide {
             waits: RefCell::default(),
             glides: RefCell::default(),
             rest: Cell::default(),
+            fingers: Cell::new(false),
             placing: Cell::new(false),
             mending: Cell::new(false),
             turned: Cell::new(0.0),
@@ -178,7 +181,15 @@ impl Slide {
             };
             inner.halt();
             let clicked = wheel.unit() == gdk::ScrollUnit::Wheel;
+            inner.fingers.set(!clicked);
             glib::Propagation::from(clicked && inner.turn(by))
+        });
+        let weak = Rc::downgrade(&self.0);
+        wheel.connect_scroll_end(move |_| {
+            with(&weak, |inner| {
+                inner.fingers.set(false);
+                inner.wait(STILL, Inner::still);
+            });
         });
         self.0.view.add_controller(wheel);
         let press = gtk::GestureClick::builder()
@@ -257,6 +268,10 @@ impl Inner {
     fn still(self: &Rc<Self>) {
         if self.touched() {
             self.wait(STILL, Inner::still);
+            return;
+        }
+        if self.fingers.replace(false) {
+            self.wait(RESTING, Inner::still);
             return;
         }
         if let Some(goal) = self.goal() {
