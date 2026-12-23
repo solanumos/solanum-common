@@ -518,6 +518,9 @@ impl Row {
     pub(super) fn slim(&self) {
         let state = self.state();
         self.set_focusable(self.is_activatable());
+        if state.dressed.replace(true) {
+            return;
+        }
         for label in [&state.name, &state.help] {
             label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         }
