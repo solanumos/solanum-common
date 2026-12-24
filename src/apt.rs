@@ -25,6 +25,7 @@ const SIMULATING: u64 = 120;
 const ASKING: u64 = 20;
 const MOST: usize = 16 * 1024 * 1024;
 const LONGEST: u64 = 256 * 1024 * 1024;
+const FETCH: &str = "Failed to fetch ";
 const UPDATES: &str = "var/lib/dpkg/updates";
 const STATUS: &str = "var/lib/dpkg/status";
 const LOCKS: [&str; 4] = [
@@ -144,6 +145,15 @@ fn kernel() -> String {
 
 fn listed(names: &[String]) -> String {
     names.join(", ")
+}
+
+fn unfetched(line: &str) -> Option<String> {
+    let (from, reason) = line
+        .strip_prefix("E: ")?
+        .strip_prefix(FETCH)?
+        .split_once("  ")?;
+    let file = from.rsplit('/').next().unwrap_or(from);
+    Some(t("%s couldn't be downloaded: %s", &[&file, &reason.trim()]))
 }
 
 fn ending(code: i32) -> Ending {
@@ -659,6 +669,11 @@ impl Run {
         }
         if ending.stopped && !changed {
             each(Event::new(Kind::Skip, &t("Stopped, nothing changed", &[])));
+            return ending;
+        }
+        let missing = ending.errors.lines().find_map(unfetched);
+        if let Some(why) = missing.filter(|_| self.changes()) {
+            each(Event::new(Kind::Fail, &why));
             return ending;
         }
         let why = ending
