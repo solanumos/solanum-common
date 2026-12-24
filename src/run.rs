@@ -42,6 +42,7 @@ pub(crate) struct Ended {
     pub(crate) timed_out: bool,
     pub(crate) stopped: bool,
     pub(crate) cut_short: bool,
+    pub(crate) left: bool,
 }
 
 pub(crate) trait Watcher {
@@ -280,7 +281,10 @@ impl Limit {
             Ok((ended, false)) => Ok(ended),
             Ok((ended, true)) => {
                 let _ = reap(child);
-                Ok(ended)
+                Ok(Ended {
+                    left: true,
+                    ..ended
+                })
             }
             Err(error) => {
                 signal(target, libc::SIGKILL);

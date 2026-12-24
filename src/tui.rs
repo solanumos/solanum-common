@@ -21,7 +21,7 @@ use ratatui::widgets::Paragraph;
 use crate::awk;
 use crate::events::{self, Ending, Event, Events, Kind as Said};
 use crate::print::{bar, squares};
-use crate::privilege::{self, Root};
+use crate::privilege::{self, DISMISSED, NOT_ALLOWED, Root};
 use crate::status::{Status, console};
 use crate::text::{cut, pad, wide, wrapped};
 use crate::words::t;
@@ -34,6 +34,7 @@ const APART: usize = 3;
 pub const MARKS: usize = 11;
 const AIR: usize = 2;
 const FEW: usize = 8;
+const ABOVE: usize = 6;
 const FRAME: usize = 4;
 const JUMP: usize = 10;
 const LOW: usize = 10;
@@ -845,13 +846,13 @@ impl Page {
         };
         let row = &mut self.rows[at];
         match &row.kind {
-            Kind::Choice(choices) if !choices.is_empty() => {
-                let count = choices.len() as i32;
-                let next = match choices.iter().position(|(value, _)| *value == row.value) {
-                    Some(now) => (now as i32 + direction).rem_euclid(count),
-                    None => 0,
+            Kind::Choice(choices) => {
+                let now = choices.iter().position(|(value, _)| *value == row.value);
+                let next = now.map_or(Some(0), |now| now.checked_add_signed(direction as isize));
+                let Some((value, _)) = next.and_then(|next| choices.get(next)) else {
+                    return Done::Stay;
                 };
-                row.value = choices[next as usize].0.clone();
+                row.value = value.clone();
             }
             Kind::Slider { step, .. } => {
                 let next = row.snapped(awk::value(&row.value) + f64::from(direction) * step);
@@ -1444,6 +1445,16 @@ impl Following {
         })
     }
 
+    fn above(&self) -> Vec<String> {
+        let last = self.steps.iter().rev().map_while(|step| match step {
+            Step::Mark(Status::Warn, text) | Step::Words(text) => Some(text.clone()),
+            _ => None,
+        });
+        let mut last: Vec<String> = last.take(ABOVE).collect();
+        last.reverse();
+        last
+    }
+
     fn heard(&mut self, event: &Event) {
         let text = event.text.clone();
         match event.kind {
@@ -1888,6 +1899,7 @@ impl Screen {
         if let Some(kept) = self.kept.take() {
             unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &kept) };
         }
+        unsafe { libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) };
         terminal::enable_raw_mode()?;
         execute!(io::stdout(), EnterAlternateScreen, cursor::Hide)?;
         self.terminal.clear()
@@ -1998,6 +2010,7 @@ impl Screen {
     ) -> io::Result<(Ending, Following)> {
         let mut seen = Following::new();
         let mut stopping = false;
+        let mut drawn = Instant::now();
         loop {
             let event = match first.take() {
                 Some(event) => Some(event),
@@ -2005,13 +2018,15 @@ impl Screen {
             };
             if let Some(event) = event {
                 if event.kind.asks() {
+                    let above = seen.above();
+                    let above: Vec<&str> = above.iter().map(String::as_str).collect();
                     let given = match event.kind {
                         Said::Choose => {
                             let items: Vec<&str> = event.items.iter().map(String::as_str).collect();
-                            self.choose(&event.text, &[], &items)?
+                            self.choose(&event.text, &above, &items)?
                         }
                         Said::Password => self.password(&event.text)?,
-                        _ => self.input(&event.text, "")?,
+                        _ => self.input_as(&event.text, &above, "", &t("go on", &[]))?,
                     };
                     match given {
                         Some(text) => {
@@ -2025,11 +2040,14 @@ impl Screen {
                 } else {
                     seen.heard(&event);
                 }
-                continue;
+                if drawn.elapsed() < TICK {
+                    continue;
+                }
             }
             if events.ended() {
                 break;
             }
+            drawn = Instant::now();
             let keys = seen.keys();
             self.paint(PAGE, |area| {
                 seen.lines(title, area, &keys, hint("Esc", "stop"))
@@ -2050,7 +2068,9 @@ impl Screen {
                 }
             }
         }
+        let unheard = events.pkexec && !events.spoke;
         let ending = events.end();
+        let refused = unheard && matches!(ending.code, Some(DISMISSED | NOT_ALLOWED));
         seen.progress = None;
         seen.ended = Some(ending.ok());
         if ending.ok() {
@@ -2058,9 +2078,20 @@ impl Screen {
         } else {
             let mut marks = seen.steps.iter();
             let failed = marks.any(|step| matches!(step, Step::Mark(Status::Fail, _)));
-            seen.finish(Status::Fail);
-            if !failed {
-                seen.told(Status::Fail, ending.to_string());
+            let none = "No administrator allowed it, so nothing changed";
+            let why = match refused {
+                true => t(none, &[]),
+                false => ending.to_string(),
+            };
+            let mark = match ending.stopped && !ending.timed_out {
+                true if ending.left => Status::Warn,
+                true => Status::NotRun,
+                false => Status::Fail,
+            };
+            let said = mark == Status::NotRun && seen.last().is_some_and(|last| last.0 == mark);
+            seen.finish(mark);
+            if !failed && !said {
+                seen.told(mark, why);
             }
         }
         if !ending.errors.is_empty() {
