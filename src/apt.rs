@@ -26,6 +26,10 @@ const ASKING: u64 = 20;
 const MOST: usize = 16 * 1024 * 1024;
 const LONGEST: u64 = 256 * 1024 * 1024;
 const FETCH: &str = "Failed to fetch ";
+const PARTLY: [&str; 2] = [
+    "W: Failed to fetch",
+    "W: Some index files failed to download",
+];
 const UPDATES: &str = "var/lib/dpkg/updates";
 const STATUS: &str = "var/lib/dpkg/status";
 const LOCKS: [&str; 4] = [
@@ -154,6 +158,11 @@ fn unfetched(line: &str) -> Option<String> {
         .split_once("  ")?;
     let file = from.rsplit('/').next().unwrap_or(from);
     Some(t("%s couldn't be downloaded: %s", &[&file, &reason.trim()]))
+}
+
+fn partly(ending: &Ending) -> bool {
+    let mut lines = ending.errors.lines();
+    lines.any(|line| PARTLY.iter().any(|start| line.starts_with(start)))
 }
 
 fn ending(code: i32) -> Ending {
@@ -582,6 +591,12 @@ impl Run {
         let ending = self.apt(each, &stopped);
         if !ending.ok() {
             return Err(ending);
+        }
+        if self.action == Action::Update && partly(&ending) {
+            let partly =
+                "Some lists of packages can't be fetched, so this uses the ones from before";
+            each(Event::new(Kind::Warn, &t(partly, &[])));
+            return Ok(());
         }
         each(Event::progress(&self.finished(), 100, 100));
         each(Event::new(Kind::Ok, &self.finished()));
