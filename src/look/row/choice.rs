@@ -51,7 +51,9 @@ impl Choice {
         self.labels
             .replace(labels.iter().map(|label| label.to_string()).collect());
         self.blank.set(!kept);
-        self.menu.set_model(Some(&gtk::StringList::new(&labels)));
+        if let Some(list) = self.menu.model().and_downcast::<gtk::StringList>() {
+            list.splice(0, list.n_items(), &labels);
+        }
         let at = value.filter(|_| kept).and_then(|value| self.at(value));
         self.menu.set_selected(at.unwrap_or(0));
         kept
