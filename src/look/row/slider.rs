@@ -63,6 +63,13 @@ impl Slider {
         self.settle.replace(Some(id));
     }
 
+    fn hidden(&self, row: &Row) {
+        if let Some(waiting) = self.settle.take() {
+            waiting.remove();
+            self.settled(row);
+        }
+    }
+
     fn settled(&self, row: &Row) {
         self.settle.take();
         let snapped = self.snapped();
@@ -152,6 +159,7 @@ impl Row {
         scale.connect_value_changed(move |_| {
             weak.with(|row| row.with(|slider: &Slider| slider.slid(&row)));
         });
+        row.connect_unmap(|row| row.with(|slider: &Slider| slider.hidden(row)));
         row
     }
 }
