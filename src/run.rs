@@ -19,6 +19,7 @@ const CHUNK: usize = 1 << 16;
 #[derive(Clone, Debug)]
 pub struct Limit {
     time: Duration,
+    grace: Duration,
     most: usize,
     input: Option<Vec<u8>>,
     env: Vec<(OsString, OsString)>,
@@ -41,6 +42,7 @@ pub(crate) struct Ended {
     pub(crate) timed_out: bool,
     pub(crate) stopped: bool,
     pub(crate) cut_short: bool,
+    pub(crate) left: bool,
 }
 
 pub(crate) trait Watcher {
@@ -61,6 +63,10 @@ pub(crate) trait Watcher {
     fn held(&self) -> bool {
         false
     }
+
+    fn quiet(&self) -> bool {
+        false
+    }
 }
 
 struct Kept {
@@ -78,6 +84,10 @@ impl Watcher for Kept {
             return true;
         }
         false
+    }
+
+    fn quiet(&self) -> bool {
+        true
     }
 }
 
@@ -187,10 +197,16 @@ impl Limit {
     pub(crate) fn of(time: Duration) -> Limit {
         Limit {
             time,
+            grace: GRACE,
             most: MOST,
             input: None,
             env: Vec::new(),
         }
+    }
+
+    pub fn grace(mut self, grace: Duration) -> Limit {
+        self.grace = grace;
+        self
     }
 
     pub fn most(mut self, bytes: usize) -> Limit {
@@ -265,7 +281,10 @@ impl Limit {
             Ok((ended, false)) => Ok(ended),
             Ok((ended, true)) => {
                 let _ = reap(child);
-                Ok(ended)
+                Ok(Ended {
+                    left: true,
+                    ..ended
+                })
             }
             Err(error) => {
                 signal(target, libc::SIGKILL);
@@ -331,11 +350,11 @@ impl Limit {
                     None if now >= at + DRAIN => {
                         signal(target, libc::SIGTERM);
                         termed = Some(now);
-                        Some(now + GRACE)
+                        Some(now + self.grace)
                     }
                     None => Some(at + DRAIN),
                     Some(term) => {
-                        let last = (at + DRAIN).max(term + GRACE);
+                        let last = (at + DRAIN).max(term + self.grace);
                         if now >= last {
                             break;
                         }
@@ -348,8 +367,8 @@ impl Limit {
                 }
                 Some(at + LATE)
             } else if let Some(at) = termed {
-                if now < at + GRACE {
-                    Some(at + GRACE)
+                if now < at + self.grace {
+                    Some(at + self.grace)
                 } else if signal(target, libc::SIGKILL) {
                     killed = Some(now);
                     Some(now + LATE)
@@ -361,7 +380,7 @@ impl Limit {
                     Some(at + grace)
                 } else if signal(target, libc::SIGTERM) {
                     termed = Some(now);
-                    Some(now + GRACE)
+                    Some(now + self.grace)
                 } else {
                     return Ok((ended, true));
                 }
@@ -380,10 +399,13 @@ impl Limit {
             if let (Some(fd), None) = (&waiter, gone) {
                 watched.push((fd.as_raw_fd(), libc::POLLIN));
             }
-            let timeout = until
-                .filter(|until| *until > now)
-                .map_or(TICK, |until| (until - now).min(TICK));
-            wait(&watched, timeout);
+            let most = match watcher.quiet() && waiter.is_some() {
+                true => Duration::MAX,
+                false => TICK,
+            };
+            let left = until.map(|until| until.saturating_duration_since(now));
+            let left = left.map(|left| if left.is_zero() { TICK } else { left });
+            wait(&watched, left.unwrap_or(most).min(most));
             let mut over = false;
             for (which, pipe) in pipes.iter_mut().enumerate() {
                 over |= drain(pipe, which, watcher, &mut chunk);

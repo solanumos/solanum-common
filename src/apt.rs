@@ -744,6 +744,7 @@ impl Run {
             signal: ended.signal,
             timed_out: ended.timed_out,
             stopped: ended.stopped,
+            left: ended.left,
             errors: heard.errors.join("\n"),
         };
         (ending, heard.hold.is_some())

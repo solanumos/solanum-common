@@ -1,8 +1,10 @@
 mod arrange;
 mod choice;
 mod entry;
+mod line;
 mod plain;
 mod slider;
+mod title;
 mod toggle;
 
 use std::any::Any;
@@ -14,12 +16,17 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 
-use super::frame::{Page, WeakPage};
+use super::frame::{Page, Place, WeakPage};
 use super::marks::{Mark, told};
-use super::{Heard, Hint, Weakly, caption, said};
+use super::{Heard, Hint, Weakly, caption, put, said};
 use crate::log;
 use crate::status::Status;
 use crate::words::t;
+
+const WIDEST: i32 = 72;
+const SENTENCE: i32 = 560;
+const BESIDE: i32 = 448;
+const BELOW: i32 = 14;
 
 type Marked = Rc<dyn Fn(bool)>;
 
@@ -39,6 +46,18 @@ trait Control {
     }
 
     fn unit(&self, _unit: &str) {}
+
+    fn told(&self) -> String {
+        String::new()
+    }
+
+    fn sentence(&self) -> i32 {
+        SENTENCE
+    }
+
+    fn dress(&self) {}
+
+    fn slim(&self, _row: &Row, _text: &gtk::Widget) {}
 }
 
 mod imp {
@@ -79,13 +98,19 @@ struct State {
     control: Rc<dyn Control>,
     kind: Rc<dyn Any>,
     name: gtk::Label,
+    tag: gtk::Label,
     whose: gtk::Label,
+    beside: gtk::Label,
     help: gtk::Label,
     mark: Mark,
+    found: OnceCell<Mark>,
+    status: Cell<Option<Status>>,
     value: RefCell<String>,
     changed: RefCell<Option<Heard>>,
     words: RefCell<String>,
-    heading: RefCell<Option<Rc<str>>>,
+    place: RefCell<Place>,
+    heads: Cell<bool>,
+    dressed: Cell<bool>,
     page: RefCell<WeakPage>,
     check: OnceCell<gtk::CheckButton>,
     marked: RefCell<Option<Marked>>,
@@ -110,10 +135,18 @@ impl Row {
             .update_state(&[gtk::accessible::State::Hidden(true)]);
         let (name, help) = (caption(label, "label"), caption("", "help"));
         help.set_visible(false);
-        let whose = caption("", "word");
-        whose.set_visible(false);
+        help.set_max_width_chars(WIDEST);
+        help.set_halign(gtk::Align::Start);
+        let [tag, whose] = [(); 2].map(|()| caption("", "word"));
+        for word in [&tag, &whose] {
+            word.set_wrap(false);
+            word.set_visible(false);
+        }
+        whose.add_css_class("whose");
         let title = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         title.append(&name);
+        title.append(mark.widget());
+        title.append(&tag);
         title.append(&whose);
         let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
         text.set_hexpand(true);
@@ -123,11 +156,14 @@ impl Row {
         let right = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         right.add_css_class("control");
         right.set_valign(gtk::Align::Center);
+        let beside = caption("", "detail");
+        beside.set_valign(gtk::Align::Center);
+        beside.set_visible(false);
+        right.append(&beside);
         for widget in widgets {
             right.append(*widget);
         }
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-        line.append(mark.widget());
         line.append(&text);
         line.append(&right);
         let column = gtk::Box::new(gtk::Orientation::Vertical, 16);
@@ -138,13 +174,19 @@ impl Row {
             control: control.clone(),
             kind: control,
             name,
+            tag,
             whose,
+            beside,
             help,
             mark,
+            found: OnceCell::new(),
+            status: Cell::new(None),
             value: RefCell::new(value),
             changed: RefCell::default(),
             words: RefCell::new(label.to_lowercase()),
-            heading: RefCell::default(),
+            place: RefCell::default(),
+            heads: Cell::new(false),
+            dressed: Cell::new(false),
             page: RefCell::default(),
             check: OnceCell::new(),
             marked: RefCell::default(),
@@ -197,10 +239,25 @@ impl Row {
 
     pub fn help(self, text: &str) -> Row {
         let help = &self.state().help;
-        help.set_text(text);
+        put(help, text);
         help.set_visible(!text.is_empty());
         self.describe();
         self
+    }
+
+    pub fn tag(self, word: &str) -> Row {
+        let tag = &self.state().tag;
+        tag.set_text(word);
+        tag.set_visible(!word.is_empty());
+        self.describe();
+        self
+    }
+
+    pub fn beside(&self, value: &str) {
+        let beside = &self.state().beside;
+        beside.set_text(value);
+        beside.set_visible(!value.is_empty());
+        self.describe();
     }
 
     pub fn whose(self, word: &str) -> Row {
@@ -290,6 +347,7 @@ impl Row {
         match stored {
             Some(stored) => {
                 self.state().value.replace(stored);
+                self.describe();
             }
             None => log::warn(format_args!(
                 "{} keeps {:?}: that isn't a value it takes",
@@ -300,29 +358,44 @@ impl Row {
     }
 
     pub fn status(&self, status: Option<Status>) {
-        let mark = &self.state().mark;
-        mark.widget().set_visible(status.is_some());
-        if let Some(status) = status {
-            mark.set(status);
+        self.state().status.set(status);
+        self.mark();
+        self.describe();
+    }
+
+    fn mark(&self) {
+        let state = self.state();
+        let status = state.status.get();
+        let going = matches!(status, Some(Status::Running | Status::NotRun));
+        let found = state.found.get();
+        if let Some(found) = found.filter(|_| status != Some(Status::Running)) {
+            found.show(status.filter(|_| !going));
         }
-        if status == Some(Status::Fail) {
+        state.mark.show(status.filter(|_| found.is_none() || going));
+        if status == Some(Status::Fail) && found.is_none() {
             self.add_css_class("critical");
         } else {
             self.remove_css_class("critical");
         }
-        self.describe();
     }
 
     fn describe(&self) {
         let state = self.state();
-        let shown = state.mark.widget().get_visible();
-        let mut said = shown
-            .then(|| told(state.mark.status()))
-            .into_iter()
-            .collect::<Vec<_>>();
-        for label in [&state.whose, &state.help] {
-            said.extend(Some(label.text().to_string()).filter(|text| !text.is_empty()));
-        }
+        let status = state.status.get().map(told);
+        let mut said = status.into_iter().collect::<Vec<_>>();
+        let [tag, own, beside] =
+            [&state.tag, &state.whose, &state.beside].map(|label| label.text().to_string());
+        let whose = match own.is_empty() {
+            true => state.place.borrow().whose(),
+            false => own,
+        };
+        let press = match state.heads.get() {
+            true => state.control.spoken(&self.value()),
+            false => String::new(),
+        };
+        let help = state.help.text().to_string();
+        let words = [press, tag, whose, beside, state.control.told(), help];
+        said.extend(words.into_iter().filter(|text| !text.is_empty()));
         self.update_property(&[gtk::accessible::Property::Description(&said.join(". "))]);
     }
 
@@ -336,6 +409,7 @@ impl Row {
 
     fn report(&self, value: String) {
         self.state().value.replace(value.clone());
+        self.describe();
         self.tell(&value);
     }
 
@@ -390,13 +464,130 @@ impl Row {
             .all(|word| all.contains(word.as_str()) || page.contains(word.as_str()))
     }
 
-    pub(super) fn heading(&self) -> Option<Rc<str>> {
-        self.state().heading.borrow().clone()
+    pub(super) fn placed(&self) -> Place {
+        self.state().place.borrow().clone()
     }
 
-    pub(super) fn place(&self, page: WeakPage, heading: Option<Rc<str>>) {
+    pub(super) fn place(&self, page: WeakPage, place: Place) {
         self.state().page.replace(page);
-        self.state().heading.replace(heading);
+        self.state().place.replace(place);
+        self.describe();
+    }
+
+    pub(super) fn heads(&self) -> bool {
+        self.state().heads.get()
+    }
+
+    pub(super) fn crown(&self) -> Option<gtk::Widget> {
+        if self.heads() {
+            return Some(self.state().name.clone().upcast());
+        }
+        let header = self
+            .header()
+            .filter(|header| header.has_css_class("heading"));
+        header.and_then(|header| header.first_child())
+    }
+
+    pub(super) fn head(&self) {
+        self.state().heads.set(true);
+        self.add_css_class("heading");
+        self.set_focusable(self.is_activatable());
+    }
+
+    pub(super) fn rule(&self, ruled: bool) {
+        if ruled {
+            self.add_css_class("ruled");
+        } else {
+            self.remove_css_class("ruled");
+        }
+    }
+
+    pub(super) fn dress(&self) {
+        let state = self.state();
+        if !state.dressed.replace(true) {
+            self.widen();
+            state.control.dress();
+        }
+        let marked = state.place.borrow().marked() && !state.heads.get();
+        if marked && state.found.get().is_none() {
+            self.column();
+            self.mark();
+        }
+    }
+
+    pub(super) fn slim(&self) {
+        let state = self.state();
+        self.set_focusable(self.is_activatable());
+        if state.dressed.replace(true) {
+            return;
+        }
+        for label in [&state.name, &state.help] {
+            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        }
+        let whole = gtk::pango::AttrList::new();
+        whole.insert(gtk::pango::AttrInt::new_insert_hyphens(false));
+        state.name.set_attributes(Some(&whole));
+        state.help.set_max_width_chars(1);
+        state.help.set_halign(gtk::Align::Fill);
+        let title = state.name.parent();
+        if let Some(title) = &title {
+            title.set_layout_manager(Some(glib::Object::new::<title::Title>()));
+        }
+        if let Some(text) = title.and_then(|title| title.parent()) {
+            text.add_css_class("text");
+            state.control.slim(self, &text);
+        }
+    }
+
+    fn boxes(&self) -> Option<[gtk::Box; 3]> {
+        let column = self.child().and_downcast::<gtk::Box>()?;
+        let line = column.first_child().and_downcast::<gtk::Box>()?;
+        let text = self.state().help.parent().and_downcast::<gtk::Box>()?;
+        Some([column, line, text])
+    }
+
+    fn widen(&self) {
+        let state = self.state();
+        let Some([column, line, text]) = self.boxes() else {
+            return;
+        };
+        column.set_spacing(BELOW);
+        text.add_css_class("text");
+        text.set_spacing(0);
+        state.help.set_halign(gtk::Align::Fill);
+        state.help.set_max_width_chars(-1);
+        line.set_layout_manager(Some(line::Line::new(state.control.sentence())));
+        let ends = [&state.whose, &state.beside].map(|label| label.parent());
+        let [Some(title), Some(right)] = ends.map(|parent| parent.and_downcast::<gtk::Box>())
+        else {
+            return;
+        };
+        if state.heads.get() {
+            state.name.set_hexpand(true);
+            title.remove(&state.whose);
+            state.whose.set_valign(gtk::Align::Center);
+            right.prepend(&state.whose);
+        }
+    }
+
+    fn column(&self) {
+        let state = self.state();
+        let Some([_, line, _]) = self.boxes() else {
+            return;
+        };
+        let found = Mark::new(Status::NotRun);
+        found.show(None);
+        found.widget().add_css_class("chip");
+        found.widget().set_halign(gtk::Align::Start);
+        found
+            .widget()
+            .update_state(&[gtk::accessible::State::Hidden(true)]);
+        let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        slot.add_css_class("found");
+        slot.set_valign(gtk::Align::Start);
+        slot.append(found.widget());
+        line.prepend(&slot);
+        let _ = state.found.set(found);
     }
 
     pub(super) fn release(&self) {

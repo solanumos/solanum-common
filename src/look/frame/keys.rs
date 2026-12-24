@@ -3,12 +3,9 @@ use gtk::{gdk, glib};
 use gtk4 as gtk;
 
 use super::Frame;
+use crate::look::held::typing;
 use crate::look::row::Row;
-use crate::look::{Weakly, down};
-
-fn typing(focus: Option<&gtk::Widget>) -> bool {
-    focus.is_some_and(|focus| focus.is::<gtk::Editable>() || focus.is::<gtk::TextView>())
-}
+use crate::look::{Weakly, down, enters, press};
 
 impl Frame {
     pub(super) fn keys(&self) {
@@ -29,7 +26,11 @@ impl Frame {
         down.set_propagation_phase(gtk::PropagationPhase::Capture);
         let frame = self.weak();
         down.connect_key_pressed(move |_, key, _, _| {
-            glib::Propagation::from(key == gdk::Key::Down && frame.with(|frame| frame.enter_rows()))
+            glib::Propagation::from(
+                key == gdk::Key::Down
+                    && frame
+                        .with(|frame| frame.enter_rows() || !frame.inner.search.text().is_empty()),
+            )
         });
         inner.search.add_controller(down);
         let keys = gtk::EventControllerKey::new();
@@ -50,8 +51,10 @@ impl Frame {
         });
         self.root.add_controller(escape);
         let frame = self.weak();
-        self.root
-            .connect_map(move |_| frame.with(|frame| frame.watch()));
+        self.root.connect_map(move |_| {
+            frame.with(|frame| frame.watch());
+            crate::look::spent();
+        });
     }
 
     fn shortcut(&self, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
@@ -66,13 +69,18 @@ impl Frame {
                 return true;
             }
             if let Some(direction) = down(key) {
-                self.step(row, direction);
+                if !self.step(row, direction) && self.inner.slim {
+                    self.slide(direction);
+                }
                 return true;
             }
         }
         let typing = typing(Some(&focus));
         match key {
-            gdk::Key::slash if !typing => self.inner.search.grab_focus(),
+            gdk::Key::slash if !typing => {
+                self.inner.search.set_visible(true);
+                self.inner.search.grab_focus()
+            }
             gdk::Key::Tab | gdk::Key::ISO_Left_Tab if !focus.is::<gtk::TextView>() => {
                 self.tab(
                     key == gdk::Key::ISO_Left_Tab
@@ -80,18 +88,14 @@ impl Frame {
                 );
                 true
             }
-            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter if !typing => {
-                focus.activate()
-            }
+            key if !typing && enters(key) => press(&focus),
             _ => false,
         }
     }
 
-    fn rows(&self) -> Vec<Row> {
-        let pages = self.inner.pages.borrow();
-        let shown = pages.iter().filter(|page| page.0.section.get_visible());
-        let rows = shown.flat_map(|page| page.rows());
-        rows.filter(|row| row.get_visible() && row.is_child_visible() && row.is_sensitive())
+    pub(super) fn rows(&self) -> Vec<Row> {
+        let rows = self.shown().into_iter();
+        rows.filter(|row| row.is_sensitive() && row.is_focusable())
             .collect()
     }
 
@@ -99,17 +103,83 @@ impl Frame {
         let rows = self.rows();
         let at = rows.iter().position(|each| each == row);
         let next = at.and_then(|at| at.checked_add_signed(direction as isize));
-        next.and_then(|next| rows.get(next))
-            .is_some_and(|next| next.grab_focus())
+        self.stepped();
+        let moved = next
+            .and_then(|next| rows.get(next))
+            .is_some_and(|next| next.grab_focus());
+        if !moved {
+            self.see(row);
+        }
+        moved
+    }
+
+    fn slide(&self, direction: i32) {
+        let view = gtk::ScrolledWindow::static_type();
+        let view = self.inner.sections.ancestor(view);
+        if let Some(view) = view.and_downcast::<gtk::ScrolledWindow>() {
+            let along = view.vadjustment();
+            along.set_value(along.value() + f64::from(direction) * along.step_increment());
+        }
     }
 
     pub(super) fn enter_rows(&self) -> bool {
+        if self.listed() {
+            self.list_pages(false);
+            return true;
+        }
+        let typed = self.inner.search.text().trim().to_lowercase();
+        if *self.inner.asked.borrow() != typed {
+            self.layout();
+        }
         let last = self.inner.last.upgrade();
+        let last = last.filter(|_| !self.inner.fresh.get());
         let rows = self.rows();
         match last.filter(|row| rows.contains(row)) {
             Some(row) => row.grab_focus(),
-            None => rows.first().is_some_and(|row| row.grab_focus()),
+            None => rows
+                .iter()
+                .find(|row| row.is_activatable())
+                .or(rows.first())
+                .is_some_and(|row| row.grab_focus()),
         }
+    }
+
+    fn nearest(&self, row: &Row) -> Option<Row> {
+        let rows = self.rows();
+        let walk = |next: fn(&gtk::Widget) -> Option<gtk::Widget>| {
+            std::iter::successors(next(row.upcast_ref()), next)
+                .filter_map(|each| each.downcast::<Row>().ok())
+                .find(|each| rows.contains(each))
+        };
+        walk(|each| each.next_sibling()).or_else(|| walk(|each| each.prev_sibling()))
+    }
+
+    fn adrift(&self) -> bool {
+        self.focused().is_none_or(|focus| {
+            let holds = focus.is::<gtk::ListBox>() || focus.is::<gtk::ScrolledWindow>();
+            holds && focus.is_ancestor(&self.root)
+        })
+    }
+
+    fn recover(&self) {
+        let there = self.root.is_mapped() && self.inner.started.get();
+        if !there || !self.adrift() {
+            return;
+        }
+        let frame = self.weak();
+        glib::idle_add_local_once(move || {
+            frame.with(|frame| {
+                if !frame.adrift() {
+                    return;
+                }
+                let last = frame.inner.last.upgrade();
+                let gone = last.filter(|row| !frame.rows().contains(row));
+                let near = gone.and_then(|row| frame.nearest(&row));
+                if near.is_none_or(|row| !row.grab_focus()) && !frame.enter_rows() {
+                    frame.retell();
+                }
+            });
+        });
     }
 
     fn tab(&self, back: bool) {
@@ -165,7 +235,8 @@ impl Frame {
         }
     }
 
-    fn to_sidebar(&self) -> bool {
+    pub(super) fn to_sidebar(&self) -> bool {
+        self.list_pages(true);
         let sidebar = &self.inner.sidebar;
         let entry = sidebar.selected_row().or_else(|| sidebar.row_at_index(0));
         sidebar.is_mapped() && entry.is_some_and(|entry| entry.grab_focus())
@@ -173,6 +244,10 @@ impl Frame {
 
     fn leave(&self) {
         let inner = &self.inner;
+        if self.listed() {
+            self.list_pages(false);
+            return;
+        }
         let focus = self.focused();
         if typing(focus.as_ref()) && !focus.is_some_and(|focus| focus.is_ancestor(&inner.search)) {
             self.enter_rows();
@@ -196,7 +271,13 @@ impl Frame {
         }
         if let Some(window) = self.root.root().and_downcast::<gtk::Window>() {
             let frame = self.weak();
-            window.connect_focus_widget_notify(move |_| frame.with(|frame| frame.retell()));
+            window.connect_focus_widget_notify(move |_| {
+                frame.with(|frame| {
+                    frame.retell();
+                    frame.recover();
+                    frame.follow();
+                });
+            });
             let frame = self.weak();
             window.connect_unrealize(move |window| {
                 if !gtk::Window::list_toplevels().contains(window.upcast_ref()) {
@@ -208,9 +289,14 @@ impl Frame {
         glib::idle_add_local_once(move || {
             frame.with(|frame| {
                 frame.inner.started.set(true);
-                if !frame.reach() {
+                let last = frame.inner.last.upgrade();
+                if last.is_some_and(|row| !row.is_activatable()) {
+                    frame.inner.last.set(None);
+                }
+                if !frame.reach(true) {
                     frame.enter_rows();
                 }
+                frame.inner.pane.middle();
                 frame.retell();
             });
         });

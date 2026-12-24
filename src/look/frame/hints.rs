@@ -3,19 +3,17 @@ use gtk4 as gtk;
 
 use super::Frame;
 use crate::look::row::Row;
-use crate::look::{Hint, caption, said};
+use crate::look::{Hint, said};
 
 impl Frame {
     pub fn hints(&self, widget: &impl IsA<gtk::Widget>, pairs: &[(&str, &str)]) {
         let pairs = pairs
             .iter()
             .map(|(keys, word)| (keys.to_string(), word.to_string()));
+        let widget = widget.upcast_ref::<gtk::Widget>();
         let mut told = self.inner.told.borrow_mut();
-        told.retain(|(widget, _)| widget.upgrade().is_some());
-        told.push((
-            widget.upcast_ref::<gtk::Widget>().downgrade(),
-            pairs.collect(),
-        ));
+        told.retain(|(told, _)| told.upgrade().is_some_and(|told| told != *widget));
+        told.push((widget.downgrade(), pairs.collect()));
         drop(told);
         self.retell();
     }
@@ -48,37 +46,52 @@ impl Frame {
             .and_downcast::<Row>();
         if let Some(row) = &row {
             inner.last.set(Some(row));
+            inner.fresh.set(false);
         }
         let typing = focus
             .as_ref()
             .is_some_and(|focus| focus.is::<gtk::Editable>());
-        let mut pairs = match (&row, focus.as_ref().and_then(|focus| self.own(focus))) {
-            (Some(row), _) if typing => return self.tell(&row.hints(true)),
+        let own = focus.as_ref().and_then(|focus| self.own(focus));
+        let found = !self.rows().is_empty();
+        if inner.plain {
+            let pairs = match (&row, own) {
+                (_, Some(own)) => own,
+                (Some(row), None) if typing || inner.slim => row.hints(typing),
+                (Some(row), None) => [said(&[("Up Down", "move")]), row.hints(false)].concat(),
+                (None, None) if searching && found => {
+                    said(&[("Down", "results"), ("Esc", "clear")])
+                }
+                (None, None) if searching => said(&[("Esc", "clear")]),
+                (None, None) => Vec::new(),
+            };
+            let strip = inner.hints.widget();
+            let kept = strip.get_visible() && found;
+            strip.set_visible(!pairs.is_empty() || kept);
+            self.tell(&pairs, &[]);
+            return;
+        }
+        let pairs = match (&row, own) {
+            (Some(row), _) if typing => return self.tell(&row.hints(true), &[]),
             (_, Some(own)) => own,
             (Some(row), None) => [said(&[("Up Down", "move")]), row.hints(false)].concat(),
             (None, None) if listing => said(&[("Up Down", "pages"), ("Enter", "open")]),
+            (None, None) if searching && found => said(&[("Down", "results")]),
             (None, None) => Vec::new(),
         };
+        let (sheet, pairs): (Vec<Hint>, Vec<Hint>) =
+            pairs.into_iter().partition(|(keys, _)| keys == "?");
         let tab = if listing { "rows" } else { "next" };
         let esc = if searching { "clear" } else { "close" };
-        pairs.extend(said(&[("Tab", tab), ("", "type to search"), ("Esc", esc)]));
-        self.tell(&pairs);
+        let always = [said(&[("Tab", tab)]), sheet, said(&[("Esc", esc)])].concat();
+        self.tell(&pairs, &always);
     }
 
-    fn tell(&self, pairs: &[Hint]) {
-        let hints = &self.inner.hints;
-        hints.remove_all();
-        for (keys, word) in pairs {
-            let pair = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-            for key in keys.split_whitespace() {
-                let cap = caption(key, "key");
-                cap.set_wrap(false);
-                pair.append(&cap);
-            }
-            let said = caption(word, "hint");
-            said.set_wrap(false);
-            pair.append(&said);
-            hints.append(&pair);
+    fn tell(&self, own: &[Hint], always: &[Hint]) {
+        fn pairs(all: &[Hint]) -> Vec<(&str, &str)> {
+            all.iter()
+                .map(|(keys, word)| (keys.as_str(), word.as_str()))
+                .collect()
         }
+        self.inner.hints.tell(&pairs(own), &pairs(always));
     }
 }

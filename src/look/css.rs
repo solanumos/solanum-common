@@ -26,6 +26,10 @@ pub(super) fn start(app: &gtk::Application, name: &str) {
     };
     if let Some(settings) = gtk::Settings::default() {
         settings.set_gtk_theme_name(Some("Empty"));
+        settings.set_gtk_font_rendering(gtk::FontRendering::Manual);
+        settings.set_gtk_xft_antialias(1);
+        settings.set_gtk_xft_hinting(1);
+        settings.set_gtk_xft_hintstyle(Some("hintslight"));
     }
     let mut sheets = vec![sheet(
         &display,
@@ -38,6 +42,7 @@ pub(super) fn start(app: &gtk::Application, name: &str) {
     let sheets = Rc::new(sheets);
     reload(&sheets);
     watch(app, sheets);
+    super::dialog::listen();
 }
 
 fn sheet(display: &gdk::Display, name: &str, priority: u32) -> Sheet {

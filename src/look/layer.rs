@@ -102,6 +102,9 @@ pub fn layer(window: &impl IsA<gtk::Window>, kind: Layer, monitor: Option<&gdk::
         }
         Layer::Overlay | Layer::Background => window.set_exclusive_zone(-1),
     }
+    if kind == Layer::Overlay {
+        super::screen::watch(window);
+    }
 }
 
 pub fn reserve(window: &impl IsA<gtk::Window>, room: bool) {
@@ -118,6 +121,7 @@ pub(super) fn above(parent: &gtk::Window, window: &gtk::Window) {
         return;
     }
     window.init_layer_shell();
+    window.add_css_class("layer");
     window.set_namespace(&format!("solanum-{}", super::name()));
     let level = parent.layer();
     window.set_layer(if level == Level::Overlay {
@@ -127,6 +131,7 @@ pub(super) fn above(parent: &gtk::Window, window: &gtk::Window) {
     });
     window.set_keyboard_mode(KeyboardMode::Exclusive);
     nudge(window);
+    super::screen::watch(window);
     let shown = parent
         .surface()
         .and_then(|surface| surface.display().monitor_at_surface(&surface));

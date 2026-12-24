@@ -4,8 +4,12 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 
-use super::{Control, Row};
-use crate::look::{Hint, Weakly, across, said};
+use super::{BESIDE, Control, Row};
+use crate::look::{Hint, Weakly, across, caption, press, said};
+use crate::words::t;
+
+const LONGEST: i32 = 20;
+const LEAST: i32 = 12;
 
 struct Choice {
     menu: gtk::DropDown,
@@ -30,10 +34,14 @@ impl Choice {
         !self.blank.get() || self.menu.selected() != 0
     }
 
-    fn fill(&self, choices: &[(&str, &str)], value: Option<&str>) -> bool {
+    fn fill(&self, choices: &[(&str, &str)], value: Option<&str>, other: &str) -> bool {
         let kept = value.is_some_and(|value| choices.iter().any(|(each, _)| *each == value));
+        let unset = match other {
+            "" => t("Not set", &[]),
+            other => other.to_string(),
+        };
         let all: Vec<(&str, &str)> = (!kept)
-            .then_some(("", ""))
+            .then_some(("", unset.as_str()))
             .into_iter()
             .chain(choices.iter().copied())
             .collect();
@@ -43,13 +51,15 @@ impl Choice {
         self.labels
             .replace(labels.iter().map(|label| label.to_string()).collect());
         self.blank.set(!kept);
-        self.menu.set_model(Some(&gtk::StringList::new(&labels)));
+        if let Some(list) = self.menu.model().and_downcast::<gtk::StringList>() {
+            list.splice(0, list.n_items(), &labels);
+        }
         let at = value.filter(|_| kept).and_then(|value| self.at(value));
         self.menu.set_selected(at.unwrap_or(0));
         kept
     }
 
-    fn unblank(&self, value: &str) {
+    fn refill(&self, value: &str) {
         let real: Vec<(String, String)> = {
             let values = self.values.borrow();
             let labels = self.labels.borrow();
@@ -60,17 +70,21 @@ impl Choice {
             .iter()
             .map(|(value, label)| (value.as_str(), label.as_str()))
             .collect();
-        self.fill(&pairs, Some(value));
+        self.fill(&pairs, Some(value), value);
+    }
+
+    fn show(&self, short: &gtk::SignalListItemFactory) {
+        let whole = self.menu.factory();
+        self.menu.set_list_factory(whole.as_ref());
+        self.menu.set_factory(Some(short));
     }
 }
 
 impl Control for Choice {
     fn set(&self, value: &str) -> Option<String> {
-        let at = self.at(value)?;
-        if self.blank.get() {
-            self.unblank(value);
-        } else {
-            self.menu.set_selected(at);
+        match self.at(value).filter(|_| !self.blank.get()) {
+            Some(at) => self.menu.set_selected(at),
+            None => self.refill(value),
         }
         Some(value.to_string())
     }
@@ -80,7 +94,9 @@ impl Control for Choice {
     }
 
     fn activate(&self, _: &Row) {
-        self.menu.activate();
+        let button = self.menu.first_child();
+        let button = button.filter(|button| button.is::<gtk::ToggleButton>());
+        press(&button.unwrap_or_else(|| self.menu.clone().upcast()));
     }
 
     fn key(&self, _: &Row, key: gdk::Key, _: bool) -> bool {
@@ -107,8 +123,60 @@ impl Control for Choice {
     fn spoken(&self, value: &str) -> String {
         self.at(value)
             .and_then(|at| self.labels.borrow().get(at as usize).cloned())
-            .unwrap_or_default()
+            .unwrap_or_else(|| value.to_string())
     }
+
+    fn told(&self) -> String {
+        let labels = self.labels.borrow();
+        let picked = labels.get(self.menu.selected() as usize);
+        picked.cloned().unwrap_or_default()
+    }
+
+    fn sentence(&self) -> i32 {
+        BESIDE
+    }
+
+    fn dress(&self) {
+        self.show(&cut(false));
+    }
+
+    fn slim(&self, _: &Row, _: &gtk::Widget) {
+        self.show(&cut(true));
+    }
+}
+
+fn cut(roomy: bool) -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(move |_, item| {
+        let label = caption("", "choice");
+        label.set_wrap(false);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        label.set_max_width_chars(if roomy { -1 } else { LONGEST });
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+            item.set_child(Some(&label));
+        }
+    });
+    factory.connect_bind(move |_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let words = item.item().and_downcast::<gtk::StringObject>();
+        let label = item.child().and_downcast::<gtk::Label>();
+        if let (Some(words), Some(label)) = (words, label) {
+            let words = words.string();
+            if roomy {
+                let long = words.chars().count() > LONGEST as usize;
+                let (cut, least) = match long {
+                    true => (gtk::pango::EllipsizeMode::End, LEAST),
+                    false => (gtk::pango::EllipsizeMode::None, -1),
+                };
+                label.set_ellipsize(cut);
+                label.set_width_chars(least);
+            }
+            label.set_text(&words);
+        }
+    });
+    factory
 }
 
 impl Row {
@@ -120,11 +188,7 @@ impl Row {
             labels: RefCell::default(),
             blank: Cell::new(false),
         };
-        let value = if choice.fill(choices, Some(value)) {
-            value
-        } else {
-            ""
-        };
+        choice.fill(choices, Some(value), value);
         let row = Row::build(
             label,
             "choice",
@@ -139,9 +203,10 @@ impl Row {
                 if row.state().quiet.get() {
                     return;
                 }
-                let (mut value, mut picked) = (None, true);
+                let (mut value, mut picked, mut blank) = (None, true, false);
                 row.with::<Choice>(|choice| {
                     picked = choice.picked();
+                    blank = choice.blank.get();
                     value = choice
                         .values
                         .borrow()
@@ -150,6 +215,7 @@ impl Row {
                 });
                 match value {
                     Some(_) if !picked => row.unpick(),
+                    Some(value) if !blank && value == row.value() => {}
                     Some(value) => {
                         row.report(value);
                         row.settle();
@@ -163,6 +229,7 @@ impl Row {
         if let Some(popover) = popover {
             row.hold(&popover);
         }
+        row.describe();
         row
     }
 
@@ -171,10 +238,11 @@ impl Row {
         let mut kept = true;
         self.with::<Choice>(|choice| {
             let picked = choice.picked().then_some(value.as_str());
-            kept = self.quietly(|| choice.fill(choices, picked));
+            kept = self.quietly(|| choice.fill(choices, picked, ""));
             let left = if kept { value.clone() } else { String::new() };
             self.state().value.replace(left);
         });
+        self.describe();
         kept
     }
 
@@ -198,7 +266,7 @@ impl Row {
                 let value = row.value();
                 row.with::<Choice>(|choice| {
                     if choice.blank.get() && choice.picked() {
-                        row.quietly(|| choice.unblank(&value));
+                        row.quietly(|| choice.refill(&value));
                     }
                 })
             })

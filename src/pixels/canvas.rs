@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io;
 use std::marker::PhantomData;
 use std::sync::OnceLock;
@@ -7,6 +9,7 @@ use crate::theme::{Colour, Theme};
 
 const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 const GRID: f64 = 11.0;
+const MOST: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Face {
@@ -60,6 +63,7 @@ pub struct Canvas<'a> {
     width: i32,
     height: i32,
     scale: f64,
+    layouts: RefCell<HashMap<(Face, u32), HashMap<String, pango::Layout>>>,
     borrow: PhantomData<&'a mut [u8]>,
 }
 
@@ -138,6 +142,7 @@ impl<'a> Canvas<'a> {
             width,
             height,
             scale,
+            layouts: RefCell::default(),
             borrow: PhantomData,
         })
     }
@@ -259,6 +264,20 @@ impl<'a> Canvas<'a> {
     }
 
     fn layout(&self, face: Face, size: u32, text: &str) -> pango::Layout {
+        let mut layouts = self.layouts.borrow_mut();
+        let known = layouts.entry((face, size)).or_default();
+        if let Some(layout) = known.get(text) {
+            return layout.clone();
+        }
+        let layout = self.blank(face, size);
+        layout.set_text(text);
+        if known.len() < MOST {
+            known.insert(text.to_string(), layout.clone());
+        }
+        layout
+    }
+
+    fn blank(&self, face: Face, size: u32) -> pango::Layout {
         let layout = pangocairo::functions::create_layout(&self.context);
         if let Ok(mut options) = cairo::FontOptions::new() {
             let pixel = face == Face::Display;
@@ -285,7 +304,6 @@ impl<'a> Canvas<'a> {
         description.set_family(face.family());
         description.set_absolute_size(pixels * f64::from(pango::SCALE));
         layout.set_font_description(Some(&description));
-        layout.set_text(text);
         layout
     }
 

@@ -9,13 +9,14 @@ window {
   --raise: {{ raise }};
   --line: {{ line }};
   --dim: {{ dim }};
+  --accent: {{ accent }};
   --ink: {{ fg }};
   --paper: {{ bg }};
   --soft: {{ fg-2 }};
   background-color: {{ bg }};
   color: {{ fg }};
   font-family: "{{ body }}", sans-serif;
-  font-size: {{ body-size }}px;
+  font-size: {{ body-size_pt }}pt;
 }
 
 window.layer.overlay {
@@ -49,7 +50,7 @@ window.layer.dock {
 
 label.title {
   font-family: "{{ display }}", monospace;
-  font-size: {{ display-size-large }}px;
+  font-size: {{ display-size-large_pt }}pt;
 }
 
 label.heading,
@@ -57,7 +58,7 @@ label.key,
 label.word,
 button > label {
   font-family: "{{ display }}", monospace;
-  font-size: {{ display-size }}px;
+  font-size: {{ display-size_pt }}pt;
   text-transform: uppercase;
   letter-spacing: 1px;
 }
@@ -65,13 +66,14 @@ button > label {
 label.heading,
 label.help,
 label.hint,
-label.detail {
+label.detail,
+label.word.whose {
   color: var(--soft);
 }
 
 label.code {
   font-family: "{{ code }}", monospace;
-  font-size: {{ code-size }}px;
+  font-size: {{ code-size_pt }}pt;
 }
 
 label.figures,
@@ -108,18 +110,26 @@ text > selection {
 }
 
 button {
+  --block: 4px 4px 0 0 var(--ink);
   padding: 8px 16px;
   margin: 0 4px 4px 0;
   border: 2px solid var(--ink);
   background-color: var(--paper);
   color: var(--ink);
-  box-shadow: 4px 4px 0 0 var(--ink);
+  box-shadow: var(--block);
 }
 
 button:hover,
 button.main {
+  --block: 4px 4px 0 0 var(--ink), 1px 1px 0 0 var(--paper);
   background-color: var(--ink);
   color: var(--paper);
+}
+
+button.main:hover {
+  --block: 4px 4px 0 0 var(--ink);
+  background-color: var(--paper);
+  color: var(--ink);
 }
 
 button:active,
@@ -130,16 +140,18 @@ button:checked {
   transform: translate(4px, 4px);
 }
 
-button:focus-visible {
+button:focus-visible,
+window.dialog button:focus {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
+  box-shadow: none;
 }
 
 button:disabled {
-  border-color: {{ dim }};
+  border-color: {{ line }};
   background-color: var(--paper);
   color: var(--soft);
-  box-shadow: 4px 4px 0 0 {{ dim }};
+  box-shadow: none;
 }
 
 entry,
@@ -164,7 +176,11 @@ spinbutton:disabled {
 }
 
 entry > text > placeholder {
-  color: {{ fg-2 }};
+  color: var(--soft);
+}
+
+entry > letters {
+  font-family: "{{ code }}", monospace;
 }
 
 entry > image {
@@ -172,12 +188,26 @@ entry > image {
   color: {{ fg-2 }};
 }
 
-entry > image.left {
+entry > image.left,
+entry.search > image:first-child {
   margin-right: 8px;
 }
 
-entry > image.right {
+entry > image.right,
+entry.search > image:last-child {
   margin-left: 8px;
+}
+
+entry.search > image:first-child:dir(rtl) {
+  margin: 0 0 0 8px;
+}
+
+entry.search > image:last-child:dir(rtl) {
+  margin: 0 8px 0 0;
+}
+
+entry.search > image:last-child:hover {
+  color: {{ fg }};
 }
 
 spinbutton > text {
@@ -203,7 +233,7 @@ spinbutton > button:active {
 spinbutton > button:disabled {
   border: none;
   background-color: transparent;
-  color: {{ dim }};
+  color: {{ fg-2 }};
   box-shadow: none;
 }
 
@@ -233,22 +263,47 @@ switch:checked > slider {
   background-color: var(--paper);
 }
 
+switch:hover:not(:checked) {
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+
+switch:hover:not(:checked) > slider {
+  background-color: var(--ink);
+}
+
+switch:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+switch:disabled {
+  background-color: transparent;
+  box-shadow: inset 0 0 0 1px {{ line }};
+}
+
+switch:disabled > slider {
+  background-color: {{ line }};
+}
+
 checkbutton {
   border-spacing: 8px;
 }
 
 checkbutton > check,
 checkbutton > radio {
-  min-width: 12px;
-  min-height: 12px;
+  min-width: 10px;
+  min-height: 10px;
+  padding: 2px;
+  border: 1px solid var(--soft);
+  background-clip: content-box;
   -gtk-icon-source: none;
-  box-shadow: inset 0 0 0 1px var(--soft);
+  -gtk-icon-size: 10px;
 }
 
 checkbutton > check:checked,
 checkbutton > radio:checked {
+  border-color: var(--ink);
   background-color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--ink), inset 0 0 0 3px var(--paper);
 }
 
 checkbutton:focus-visible > check,
@@ -263,22 +318,22 @@ checkbutton:disabled {
 
 checkbutton:disabled > check,
 checkbutton:disabled > radio {
-  box-shadow: inset 0 0 0 1px {{ dim }};
+  border-color: {{ dim }};
 }
 
 scale {
   min-width: 160px;
 }
 
+scale > trough {
+  min-height: 4px;
+  margin: 8px 0;
+}
+
 scale > trough,
 progressbar > trough,
 levelbar > trough {
-  min-height: 4px;
-  background-color: var(--soft);
-}
-
-scale > trough {
-  margin: 8px 0;
+  box-shadow: inset 0 0 0 1px var(--soft);
 }
 
 scale > trough > highlight,
@@ -292,6 +347,20 @@ scale > trough > slider {
   min-height: 12px;
   margin: -4px 0;
   background-color: var(--ink);
+}
+
+scale:focus-visible > trough > slider {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+scale:disabled > trough {
+  box-shadow: inset 0 0 0 1px {{ line }};
+}
+
+scale:disabled > trough > highlight,
+scale:disabled > trough > slider {
+  background-color: {{ line }};
 }
 
 progressbar > trough,
@@ -315,6 +384,10 @@ levelbar > trough > block {
 
 levelbar.discrete > trough > block {
   margin-right: 4px;
+}
+
+levelbar.discrete > trough > block:dir(rtl) {
+  margin: 0 0 0 4px;
 }
 
 calendar {
@@ -341,7 +414,7 @@ calendar > grid > label.week-number {
 }
 
 calendar > grid > label.other-month {
-  color: {{ dim }};
+  color: var(--soft);
 }
 
 calendar > grid > label.today {
@@ -353,25 +426,55 @@ calendar > grid > label:selected {
   color: var(--paper);
 }
 
-dropdown > button {
+button.name,
+menubutton.add > button,
+dropdown > button,
+list.rows > row button {
+  min-height: 20px;
   margin: 0;
   padding: 4px 8px;
   border: none;
   background-color: transparent;
   color: inherit;
   box-shadow: inset 0 0 0 1px var(--soft);
-}
-
-dropdown > button:hover,
-dropdown > button:active,
-dropdown > button:checked {
-  background-color: transparent;
-  color: inherit;
-  box-shadow: inset 0 0 0 1px var(--ink);
   transform: none;
 }
 
-dropdown arrow {
+list.rows > row button:hover,
+list.rows > row button:active {
+  background-color: var(--ink);
+  color: var(--paper);
+  box-shadow: none;
+}
+
+button.name:hover,
+menubutton.add > button:hover,
+menubutton.add > button:checked,
+dropdown > button:hover,
+dropdown > button:active,
+dropdown > button:checked,
+list.rows > row button.name:hover,
+list.rows > row menubutton.add > button:hover,
+list.rows > row menubutton.add > button:checked,
+list.rows > row dropdown > button:hover,
+list.rows > row dropdown > button:active,
+list.rows > row dropdown > button:checked {
+  background-color: transparent;
+  color: inherit;
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+
+button.name:disabled,
+menubutton.add > button:disabled,
+dropdown > button:disabled,
+list.rows > row button:disabled {
+  background-color: transparent;
+  color: var(--soft);
+  box-shadow: inset 0 0 0 1px {{ line }};
+}
+
+dropdown arrow,
+menubutton.add arrow {
   -gtk-icon-source: -gtk-icontheme("pan-down-symbolic");
   -gtk-icon-size: 12px;
   min-width: 12px;
@@ -415,15 +518,69 @@ popover listview image {
   margin-left: 8px;
 }
 
+dropdown arrow:dir(rtl),
+menubutton.add arrow:dir(rtl),
+popover listview image:dir(rtl) {
+  margin: 0 8px 0 0;
+}
+
+scrollbar {
+  padding: 0 2px;
+}
+
 scrollbar slider {
   min-width: 4px;
   min-height: 24px;
   background-color: {{ fg-2 }};
 }
 
+scrollbar:hover slider {
+  background-color: {{ fg }};
+}
+
+scrollbar.horizontal {
+  padding: 2px 0;
+}
+
 scrollbar.horizontal slider {
   min-width: 24px;
   min-height: 4px;
+}
+
+scrollbar.edge {
+  padding: 0;
+}
+
+scrollbar.edge slider {
+  margin: 0 8px 0 4px;
+  background-color: {{ line }};
+}
+
+scrollbar.edge:dir(rtl) slider {
+  margin: 0 4px 0 8px;
+}
+
+scrollbar.edge.moving slider,
+scrollbar.edge:hover slider {
+  background-color: {{ fg-2 }};
+}
+
+scrollbar.edge.quiet:not(.moving) {
+  opacity: 0;
+}
+
+undershoot.top {
+  box-shadow: inset 0 1px 0 0 {{ line }};
+}
+
+undershoot.bottom {
+  box-shadow: inset 0 -1px 0 0 {{ line }};
+}
+
+box.frame:not(.plain) > scrolledwindow box.content undershoot.bottom,
+box.paged > box.sidebar undershoot.top,
+box.paged > box.sidebar undershoot.bottom {
+  box-shadow: none;
 }
 
 separator {
@@ -439,7 +596,7 @@ tooltip {
   box-shadow: inset 0 0 0 1px {{ fg-2 }};
 }
 
-window.dialog {
+window.dialog.layer {
   box-shadow: inset 0 0 0 2px {{ fg }};
 }
 
@@ -447,14 +604,80 @@ window.dialog > box {
   padding: 24px;
 }
 
+window.quiet > box {
+  opacity: 0.4;
+}
+
 label.question,
 list.rows > row label.label {
   font-weight: 600;
 }
 
+label.question {
+  font-size: calc({{ body-size_pt }}pt + 1.5pt);
+  line-height: 16.5pt;
+}
+
+window.dialog label.rest {
+  margin-top: 8px;
+  color: var(--soft);
+  line-height: 15pt;
+}
+
+window.dialog .field {
+  margin-top: 16px;
+  padding: 6px 8px;
+}
+
+window.dialog box.buttons {
+  margin-top: 24px;
+}
+
+window.dialog box.answers {
+  margin: 16px -16px -8px;
+}
+
+box.answers > button {
+  min-height: 30pt;
+  margin: 0;
+  padding: 0 16px;
+  border: none;
+  background-color: transparent;
+  color: {{ fg }};
+  box-shadow: none;
+  transform: none;
+}
+
+box.answers > button > label {
+  font-family: "{{ body }}", sans-serif;
+  font-size: {{ body-size_pt }}pt;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+box.answers > button:hover {
+  background-color: {{ dim }};
+}
+
+window.dialog box.answers > button:focus {
+  background-color: {{ accent }};
+  color: {{ bg }};
+  outline: none;
+}
+
 list.rows > row {
   padding: 16px;
   box-shadow: inset 0 -1px 0 0 {{ line }};
+}
+
+list.rows > row:hover {
+  --soft: {{ fg }};
+  background-color: {{ dim }};
+}
+
+list.rows > row.note:hover:not(.critical) {
+  --soft: {{ fg-2 }};
+  background-color: transparent;
 }
 
 list.rows > row:focus-within,
@@ -471,9 +694,29 @@ list.rows > row:focus-within {
   background-color: {{ accent }};
 }
 
+list.rows > row.note:focus-within:not(.critical) {
+  --ink: {{ fg }};
+  --paper: {{ bg }};
+  --soft: {{ fg-2 }};
+  background-color: transparent;
+  color: {{ fg }};
+  box-shadow: inset 0 0 0 2px {{ fg }};
+}
+
 list.rows > row.critical:focus-within {
   outline: 2px solid {{ bg }};
   outline-offset: -4px;
+}
+
+list.rows > row:focus-within entry:not(:focus-within),
+list.rows > row.critical entry:not(:focus-within) {
+  background-color: transparent;
+  color: inherit;
+  box-shadow: inset 0 0 0 1px var(--soft);
+}
+
+list.rows > row:focus-within entry:focus-within {
+  --soft: {{ fg-2 }};
 }
 
 list.rows > row:disabled {
@@ -493,24 +736,9 @@ box.lines label.heading {
   min-width: 64px;
 }
 
-button.name,
-menubutton.add > button {
-  margin: 0;
-  padding: 4px 8px;
-  border: 1px solid var(--soft);
-  background-color: transparent;
-  color: inherit;
-  box-shadow: none;
-  transform: none;
-}
-
-menubutton.add > button {
-  border-style: dashed;
-}
-
 button.name > label {
   font-family: "{{ body }}", sans-serif;
-  font-size: {{ body-size }}px;
+  font-size: {{ body-size_pt }}pt;
   text-transform: none;
   letter-spacing: 0;
 }
@@ -519,15 +747,32 @@ list.rows > row:focus-within button.cursor,
 list.rows > row:focus-within menubutton.cursor > button {
   background-color: var(--ink);
   color: var(--paper);
+  box-shadow: none;
 }
 
 box.sidebar {
   background-color: {{ raise }};
-  box-shadow: inset -1px 0 0 0 {{ line }};
+  border-right: 1px solid {{ line }};
+}
+
+box.sidebar:dir(rtl) {
+  border-right: none;
+  border-left: 1px solid {{ line }};
 }
 
 box.narrow > box.sidebar {
-  box-shadow: inset 0 -1px 0 0 {{ line }};
+  border-right: none;
+  border-left: none;
+  border-bottom: 1px solid {{ line }};
+}
+
+box.sidebar > entry + *,
+box.sidebar > button.current + * {
+  border-top: 1px solid {{ line }};
+}
+
+box.sidebar > entry + button.current {
+  border-top: none;
 }
 
 box.sidebar > entry,
@@ -535,25 +780,62 @@ box.content > entry {
   margin: 16px;
 }
 
+box.sidebar > label.help {
+  margin: 0 16px 16px;
+}
+
+list.pages {
+  padding: 8px 0;
+}
+
 list.pages > row {
-  padding: 8px 16px;
+  min-height: 18pt;
+  padding: 4px 16px;
+  color: {{ fg-2 }};
+}
+
+list.pages > row:hover {
+  background-color: {{ dim }};
+  color: {{ fg }};
 }
 
 list.pages > row:selected {
+  background-color: {{ dim }};
+  color: {{ fg }};
+  box-shadow: inset -4px 0 0 0 {{ accent }};
+}
+
+list.pages > row:selected:dir(rtl) {
+  box-shadow: inset 4px 0 0 0 {{ accent }};
+}
+
+list.pages > row:selected label.page {
+  font-weight: 600;
+}
+
+list.pages:focus-within > row:selected {
   background-color: {{ accent }};
   color: {{ bg }};
+  box-shadow: none;
 }
 
-list.pages > row:focus-visible {
+list.pages > row:focus-visible:not(:selected) {
   outline: 2px solid {{ fg }};
-  outline-offset: -4px;
+  outline-offset: -2px;
 }
 
-list.pages > row:selected:focus-visible {
-  outline-color: {{ bg }};
+button.current {
+  margin: 0 16px 16px;
 }
 
-list.pages > label.heading,
+button.name image {
+  -gtk-icon-size: 12px;
+}
+
+list.pages > label.heading {
+  padding: 20px 16px 4px;
+}
+
 list.rows > label.heading {
   padding: 16px 16px 4px;
 }
@@ -562,8 +844,12 @@ box.sections > box > label.heading {
   padding: 0 16px;
 }
 
+list.rows > box.gap {
+  min-height: 16px;
+}
+
 box.content > label.title {
-  margin: 24px 32px 4px;
+  margin: 16px 32px 4px;
 }
 
 box.content > label.help {
@@ -574,8 +860,153 @@ box.sections {
   padding: 8px 16px 24px;
 }
 
-flowbox.hints {
-  padding: 8px 24px;
+box.top > box {
+  margin: 16px 32px 8px;
+}
+
+box.top label.help {
+  margin-top: 4px;
+  line-height: 15pt;
+}
+
+box.column > box.sections {
+  margin: 12px 16px 24px;
+  padding: 0;
+}
+
+box.paged box.extras {
+  margin: 8px 16px 0;
+}
+
+box.paged list.rows > row {
+  padding: 0 16px;
+  box-shadow: none;
+}
+
+box.paged list.rows > row > box {
+  padding: 6px 0;
+}
+
+box.paged list.rows > row > box > box:first-child {
+  min-height: 21pt;
+}
+
+box.paged list.rows > row > box > *:last-child:not(:first-child) {
+  margin-bottom: 4px;
+}
+
+box.paged list.rows > row box.text {
+  margin: 1px 0 3px;
+}
+
+box.paged list.rows > row label.label,
+box.paged list.rows > row label.help,
+box.paged list.rows > box.heading label.help {
+  line-height: 15pt;
+}
+
+box.paged list.rows > row box.text box.mark + label.word {
+  margin-left: 8px;
+}
+
+box.paged list.rows > row box.text box.mark + label.word:dir(rtl) {
+  margin-left: 0;
+  margin-right: 8px;
+}
+
+box.paged:not(.tight) list.rows > row box.control > dropdown > button,
+box.paged:not(.tight) list.rows > row box.control > entry {
+  min-width: 150pt;
+}
+
+box.paged list.rows > row.ruled > box {
+  box-shadow: inset 0 1px 0 0 {{ line }};
+}
+
+box.paged list.rows > row.ruled:focus-within > box,
+box.paged list.rows > row.ruled:hover:not(.note) > box,
+box.paged list.rows > row:focus-within + row.ruled > box,
+box.paged list.rows > row:hover:not(.note) + row.ruled > box {
+  box-shadow: none;
+}
+
+box.paged list.rows > box.gap,
+box.paged list.rows > box.heading {
+  padding: 32px 16px 0;
+  min-height: 0;
+}
+
+box.paged list.rows > box.heading {
+  padding-bottom: 8px;
+}
+
+box.paged list.rows > box.gap.close {
+  padding-top: 20px;
+}
+
+box.paged list.rows > box.first {
+  padding-top: 12px;
+}
+
+box.paged list.rows > box.gap.close.first {
+  padding-top: 0;
+}
+
+box.paged list.rows > box.heading label.heading,
+box.paged list.rows > box.heading label.word {
+  line-height: 12pt;
+}
+
+box.paged:not(.searching) list.rows > row.heading label.label {
+  font-family: "{{ display }}", monospace;
+  font-size: {{ display-size_pt }}pt;
+  font-weight: 400;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  line-height: 12pt;
+  color: var(--soft);
+}
+
+box.paged:not(.searching) list.rows > row.heading box.text {
+  margin: 4px 0;
+}
+
+box.paged list.rows > box.heading.large label.heading,
+box.paged:not(.searching) list.rows > row.heading.large label.label {
+  margin-bottom: 4px;
+  font-size: {{ display-size-large_pt }}pt;
+  line-height: 21pt;
+  text-transform: none;
+  letter-spacing: 0;
+  color: inherit;
+}
+
+box.found {
+  min-width: 54pt;
+  margin-top: 1px;
+}
+
+box.mark > label.word {
+  min-width: 42pt;
+}
+
+box.notice > box.mark > label.word,
+list.rows > row box.mark > label.word {
+  min-width: 0;
+}
+
+box.mark.chip {
+  min-height: 15pt;
+  padding: 0 6px;
+}
+
+box.mark.chip.fail {
+  background-color: var(--ink);
+  color: var(--paper);
+}
+
+box.hints {
+  padding: 8px 32px;
   background-color: {{ raise }};
   box-shadow: inset 0 1px 0 0 {{ line }};
 }

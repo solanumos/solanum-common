@@ -1,20 +1,22 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 
-use super::{Control, Row};
+use super::{BESIDE, Control, Row};
 use crate::awk;
 use crate::look::{Hint, Weakly, across, caption, said};
 
 const SETTLE: Duration = Duration::from_millis(400);
+const READING: usize = 11;
 
 struct Slider {
     scale: gtk::Scale,
     reading: gtk::Label,
     unit: RefCell<String>,
+    least: Cell<usize>,
     settle: RefCell<Option<glib::SourceId>>,
 }
 
@@ -29,6 +31,7 @@ impl Slider {
     fn shown(&self, value: f64) -> String {
         match self.unit.borrow().as_str() {
             "" => awk::text(value),
+            "%" => format!("{}%", awk::text(value)),
             unit => format!("{} {unit}", awk::text(value)),
         }
     }
@@ -37,7 +40,7 @@ impl Slider {
         let range = self.scale.adjustment();
         let widest = [range.lower(), range.upper()].map(|end| self.shown(end).chars().count());
         self.reading
-            .set_width_chars(widest[0].max(widest[1]) as i32);
+            .set_width_chars(widest[0].max(widest[1]).max(self.least.get()) as i32);
         self.reading.set_text(&self.shown(self.snapped()));
     }
 
@@ -105,6 +108,21 @@ impl Control for Slider {
         self.unit.replace(unit.to_string());
         self.read();
     }
+
+    fn sentence(&self) -> i32 {
+        BESIDE
+    }
+
+    fn slim(&self, row: &Row, text: &gtk::Widget) {
+        let name = &row.state().name;
+        name.set_max_width_chars(1);
+        name.set_wrap(false);
+        name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        text.set_hexpand(false);
+        self.scale.set_hexpand(true);
+        self.least.set(0);
+        self.read();
+    }
 }
 
 impl Row {
@@ -122,6 +140,7 @@ impl Row {
             scale: scale.clone(),
             reading: reading.clone(),
             unit: RefCell::default(),
+            least: Cell::new(READING),
             settle: RefCell::default(),
         };
         slider.read();

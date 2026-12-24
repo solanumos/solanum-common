@@ -36,8 +36,18 @@ fn word(status: Status) -> String {
         Status::Pass => t("Pass", &[]),
         Status::Fail => t("Fail", &[]),
         Status::Warn => t("Warn", &[]),
-        Status::Running => String::from("..."),
-        Status::NotRun => String::from("--"),
+        Status::Running => t("Running", &[]),
+        Status::NotRun => t("Not yet", &[]),
+    }
+}
+
+fn class(status: Status) -> &'static str {
+    match status {
+        Status::Pass => "pass",
+        Status::Fail => "fail",
+        Status::Warn => "warn",
+        Status::Running => "running",
+        Status::NotRun => "waiting",
     }
 }
 
@@ -47,7 +57,7 @@ pub(super) fn told(status: Status) -> String {
         Status::Fail => t("Failed", &[]),
         Status::Warn => t("Warning", &[]),
         Status::Running => t("Running", &[]),
-        Status::NotRun => t("Not run", &[]),
+        Status::NotRun => t("Not yet", &[]),
     }
 }
 
@@ -63,13 +73,42 @@ fn lit(status: Status, x: i32, y: i32, phase: i32) -> bool {
 }
 
 #[derive(Clone)]
+struct Beat {
+    status: Rc<Cell<Status>>,
+    phase: Rc<Cell<i32>>,
+    ticking: Rc<Cell<bool>>,
+}
+
+impl Beat {
+    fn goes(&self, area: &gtk::DrawingArea) -> bool {
+        area.is_mapped() && self.status.get() == Status::Running
+    }
+
+    fn start(&self, area: &gtk::DrawingArea) {
+        let moves = gtk::Settings::default().is_none_or(|all| all.is_gtk_enable_animations());
+        if !moves || !self.goes(area) || self.ticking.replace(true) {
+            return;
+        }
+        let (beat, area) = (self.clone(), area.downgrade());
+        glib::timeout_add_local(TICK, move || {
+            let area = area.upgrade().filter(|area| beat.goes(area));
+            let Some(area) = area else {
+                beat.ticking.set(false);
+                return glib::ControlFlow::Break;
+            };
+            beat.phase.set(1 - beat.phase.get());
+            area.queue_draw();
+            glib::ControlFlow::Continue
+        });
+    }
+}
+
+#[derive(Clone)]
 pub struct Mark {
     root: gtk::Box,
     pattern: gtk::DrawingArea,
     word: gtk::Label,
-    status: Rc<Cell<Status>>,
-    phase: Rc<Cell<i32>>,
-    ticking: Rc<Cell<bool>>,
+    beat: Beat,
 }
 
 fn paint(area: &gtk::DrawingArea, cr: &cairo::Context) {
@@ -101,7 +140,6 @@ impl Mark {
         pattern.set_valign(gtk::Align::Center);
         let word = gtk::Label::new(None);
         word.add_css_class("word");
-        word.set_width_chars(4);
         word.set_xalign(0.0);
         word.update_state(&[gtk::accessible::State::Hidden(true)]);
         root.append(&pattern);
@@ -110,66 +148,50 @@ impl Mark {
             root,
             pattern,
             word,
-            status: Rc::new(Cell::new(status)),
-            phase: Rc::default(),
-            ticking: Rc::default(),
+            beat: Beat {
+                status: Rc::new(Cell::new(status)),
+                phase: Rc::default(),
+                ticking: Rc::default(),
+            },
         };
-        let (shown, phase) = (mark.status.clone(), mark.phase.clone());
+        let beat = mark.beat.clone();
         mark.pattern.set_draw_func(move |area, cr, _, _| {
             paint(area, cr);
             for y in 0..SIZE {
                 for x in 0..SIZE {
-                    if lit(shown.get(), x, y, phase.get()) {
+                    if lit(beat.status.get(), x, y, beat.phase.get()) {
                         cr.rectangle(x.into(), y.into(), 1.0, 1.0);
                     }
                 }
             }
             cr.fill().ok();
         });
+        let beat = mark.beat.clone();
+        mark.pattern.connect_map(move |area| beat.start(area));
         mark.set(status);
         mark
     }
 
+    pub(super) fn show(&self, status: Option<Status>) {
+        self.root.set_visible(status.is_some());
+        if let Some(status) = status {
+            self.set(status);
+        }
+    }
+
     pub fn set(&self, status: Status) {
-        self.status.set(status);
-        self.word.set_text(&format!("{:<4}", word(status)));
+        self.root
+            .remove_css_class(class(self.beat.status.replace(status)));
+        self.root.add_css_class(class(status));
+        self.word.set_text(&word(status));
         self.root
             .update_property(&[gtk::accessible::Property::Label(&told(status))]);
-        if status == Status::Running {
-            self.tick();
-        }
+        self.beat.start(&self.pattern);
         self.pattern.queue_draw();
     }
 
-    fn tick(&self) {
-        let moving =
-            gtk::Settings::default().is_none_or(|settings| settings.is_gtk_enable_animations());
-        if !moving || self.ticking.replace(true) {
-            return;
-        }
-        let (status, phase, ticking) = (
-            self.status.clone(),
-            self.phase.clone(),
-            self.ticking.clone(),
-        );
-        let area = self.pattern.downgrade();
-        glib::timeout_add_local(TICK, move || {
-            match area.upgrade().filter(|_| status.get() == Status::Running) {
-                Some(area) => {
-                    phase.set(1 - phase.get());
-                    area.queue_draw();
-                    glib::ControlFlow::Continue
-                }
-                None => {
-                    ticking.set(false);
-                    glib::ControlFlow::Break
-                }
-            }
-        });
-    }
-
     pub fn status(&self) -> Status {
-        self.status.get()
+        self.beat.status.get()
     }
 
     pub fn widget(&self) -> &gtk::Box {

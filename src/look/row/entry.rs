@@ -2,11 +2,14 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 
-use super::{Control, Row};
+use super::{BESIDE, Control, Row};
+use crate::look::password::Password;
 use crate::look::{Hint, Weakly, said};
 use crate::words::t;
 
 const DAY: i32 = 24 * 60;
+const LONGEST: i32 = 22;
+const ROOM: i32 = 200;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -18,6 +21,7 @@ enum Kind {
 struct Field {
     kind: Kind,
     field: gtk::Editable,
+    secret: Option<Password>,
 }
 
 fn minutes(text: &str) -> Option<i32> {
@@ -66,7 +70,8 @@ impl Field {
     }
 
     fn typed(&self, row: &Row) {
-        let text = self.field.text().to_string();
+        let shown = || self.field.text().to_string();
+        let text = self.secret.as_ref().map_or_else(shown, Password::text);
         match self.kind {
             Kind::Time => {
                 let Some(minutes) = minutes(&text) else {
@@ -78,7 +83,7 @@ impl Field {
             }
             Kind::Text => row.report(text),
             Kind::Password => {
-                self.field.set_text("");
+                self.secret.iter().for_each(Password::clear);
                 row.tell(&text);
             }
         }
@@ -86,6 +91,7 @@ impl Field {
     }
 
     fn restore(&self, row: &Row) {
+        self.secret.iter().for_each(Password::clear);
         let value = row.value();
         if self.field.text() != value {
             self.field.set_text(&value);
@@ -126,10 +132,34 @@ impl Control for Field {
             _ => value.to_string(),
         }
     }
+
+    fn sentence(&self) -> i32 {
+        BESIDE
+    }
+
+    fn dress(&self) {
+        if self.kind != Kind::Time {
+            self.field.set_max_width_chars(LONGEST);
+        }
+    }
+
+    fn slim(&self, _: &Row, _: &gtk::Widget) {
+        if self.kind != Kind::Time {
+            self.field.set_width_chars(1);
+            self.field.set_max_width_chars(1);
+            self.field.set_width_request(ROOM);
+        }
+    }
 }
 
 impl Row {
-    fn field(label: &str, kind: Kind, value: &str, field: &impl IsA<gtk::Editable>) -> Row {
+    fn field(
+        label: &str,
+        kind: Kind,
+        value: &str,
+        field: &impl IsA<gtk::Editable>,
+        secret: Option<Password>,
+    ) -> Row {
         let field = field.upcast_ref::<gtk::Editable>();
         field.set_text(value);
         let class = match kind {
@@ -140,6 +170,7 @@ impl Row {
         let control = Field {
             kind,
             field: field.clone(),
+            secret,
         };
         let row = Row::build(
             label,
@@ -173,21 +204,38 @@ impl Row {
             .max_width_chars(5)
             .placeholder_text("07:00")
             .build();
-        Row::field(label, Kind::Time, value, &entry)
+        Row::field(label, Kind::Time, value, &entry, None)
     }
 
     pub fn text(label: &str, value: &str) -> Row {
         let entry = gtk::Entry::builder()
             .width_chars(12)
             .max_width_chars(24)
+            .placeholder_text(t("Not set", &[]))
             .build();
-        Row::field(label, Kind::Text, value, &entry)
+        Row::field(label, Kind::Text, value, &entry, None)
+    }
+
+    pub fn hint(self, words: &str) -> Row {
+        self.with(|field: &Field| {
+            if let Some(entry) = field.field.downcast_ref::<gtk::Entry>() {
+                entry.set_placeholder_text(Some(words));
+            }
+        });
+        self
+    }
+
+    pub fn secret(&self) -> Option<Password> {
+        let mut secret = None;
+        self.with(|field: &Field| secret = field.secret.clone());
+        secret
     }
 
     pub fn password(label: &str) -> Row {
-        let entry = gtk::PasswordEntry::builder().show_peek_icon(true).build();
+        let secret = Password::new(label);
+        let entry = secret.field().clone();
         entry.set_width_chars(12);
         entry.set_max_width_chars(24);
-        Row::field(label, Kind::Password, "", &entry)
+        Row::field(label, Kind::Password, "", &entry, Some(secret))
     }
 }

@@ -1,19 +1,32 @@
 mod css;
 mod dialog;
 mod frame;
+mod held;
+mod hints;
 mod layer;
 mod marks;
+mod pane;
+mod password;
+mod room;
 mod row;
+mod screen;
+mod slide;
 
 use std::sync::OnceLock;
 
-pub use dialog::{choose, input, password};
-pub use frame::{Frame, Page, WeakPage};
+pub use dialog::{choose, confirm, input, input_as, password, password_as};
+pub use frame::{Frame, Heading, Page, SIDE, WeakPage};
 pub use gtk4 as gtk;
 pub use gtk4_layer_shell as layer_shell;
+pub use held::spent;
+pub use hints::Hints;
 pub use layer::{Edge, Layer, layer, reserve};
 pub use marks::{Mark, Tone, dither, hatch};
+pub use pane::Pane;
+pub use password::Password;
 pub use row::Row;
+pub use screen::stay;
+pub use slide::{Slide, Span, Stops};
 
 use gtk::prelude::*;
 use gtk::{gdk, glib};
@@ -47,6 +60,44 @@ fn caption(text: &str, class: &str) -> gtk::Label {
     label
 }
 
+fn coded(label: &gtk::Label, text: &str) {
+    let mut plain = String::with_capacity(text.len());
+    let list = gtk::pango::AttrList::new();
+    let theme = crate::theme::Theme::current();
+    let family = theme.value("code").unwrap_or("monospace");
+    for (at, part) in text.split('`').enumerate() {
+        let start = plain.len() as u32;
+        plain.push_str(part);
+        if at % 2 == 1 {
+            let mut face = gtk::pango::AttrString::new_family(family);
+            face.set_start_index(start);
+            face.set_end_index(plain.len() as u32);
+            list.insert(face);
+        }
+    }
+    label.set_text(&plain);
+    label.set_attributes(Some(&list));
+}
+
+pub fn put(label: &gtk::Label, text: &str) {
+    if text.matches('`').count() >= 2 {
+        coded(label, text);
+    } else {
+        label.set_attributes(None);
+        label.set_text(text);
+    }
+}
+
+pub fn search() -> gtk::SearchEntry {
+    let search = gtk::SearchEntry::new();
+    search.set_placeholder_text(Some(&t("Type to search", &[])));
+    search.update_property(&[gtk::accessible::Property::Label(&t("Search", &[]))]);
+    if let Some(clear) = search.last_child().and_downcast::<gtk::Image>() {
+        clear.set_icon_name(Some("window-close-symbolic"));
+    }
+    search
+}
+
 fn said(table: &[(&str, &str)]) -> Vec<Hint> {
     table
         .iter()
@@ -68,6 +119,24 @@ fn down(key: gdk::Key) -> Option<i32> {
         gdk::Key::Down | gdk::Key::KP_Down => Some(1),
         _ => None,
     }
+}
+
+fn enters(key: gdk::Key) -> bool {
+    use gdk::Key;
+    matches!(key, Key::Return | Key::KP_Enter | Key::ISO_Enter)
+}
+
+fn spaces(key: gdk::Key) -> bool {
+    matches!(key, gdk::Key::space | gdk::Key::KP_Space)
+}
+
+fn press(widget: &gtk::Widget) -> bool {
+    match widget.downcast_ref::<gtk::Button>() {
+        Some(button) if button.is_sensitive() => button.emit_clicked(),
+        Some(_) => return false,
+        None => return widget.activate(),
+    }
+    true
 }
 
 trait Weakly<T> {
