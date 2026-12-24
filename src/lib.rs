@@ -17,6 +17,7 @@ pub mod print;
 pub mod privilege;
 pub mod run;
 pub mod status;
+mod steady;
 pub mod sway;
 mod text;
 pub mod theme;

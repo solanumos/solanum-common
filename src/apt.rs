@@ -14,6 +14,7 @@ use crate::events::{self, Ending, Event, Hold, Kind, Lines};
 use crate::lock;
 use crate::privilege::{FAILED, REFUSED};
 use crate::run::{Limit, Output, Watcher};
+use crate::steady::Steady;
 use crate::words::t;
 
 pub const LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
@@ -527,6 +528,7 @@ impl Run {
             return Err(ending(REFUSED));
         }
         self.free(each, &stopped)?;
+        let _steady = self.changes().then(|| Steady::new(&self.starting()));
         if self.changes() && self.interrupted() {
             self.finish(each);
         }
