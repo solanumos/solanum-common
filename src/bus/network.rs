@@ -99,6 +99,11 @@ fn path(text: &str) -> io::Result<ObjectPath<'_>> {
     ObjectPath::try_from(text).map_err(|error| unreadable(format!("{text}: {error}")))
 }
 
+fn fits(password: &str) -> bool {
+    let hex = password.bytes().all(|byte| byte.is_ascii_hexdigit());
+    matches!(password.len(), 8..=63) || (password.len() == 64 && hex)
+}
+
 fn lock(props: &Props) -> Lock {
     let flags = number::<u32>(props, "Flags").unwrap_or(0);
     let wpa = number::<u32>(props, "WpaFlags").unwrap_or(0);
@@ -302,6 +307,12 @@ impl NetworkManager {
                     format!("{} needs a password", network.ssid),
                 )
             })?;
+            if network.lock == Lock::Password && !fits(password) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "A Wi-Fi password has 8 to 63 characters, so this one isn't right",
+                ));
+            }
             let mut security = HashMap::new();
             security.insert("key-mgmt", Value::from(management));
             security.insert("psk", Value::from(password));
