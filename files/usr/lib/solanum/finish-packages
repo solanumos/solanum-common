@@ -1,5 +1,6 @@
 #!/bin/sh
 tried=/var/lib/solanum/finish-packages
+begun=$tried.begun
 lock=/run/solanum/changing
 power=/sys/class/power_supply
 dpkg=/var/lib/dpkg
@@ -28,21 +29,32 @@ nearly_empty() {
 }
 
 undone() {
-  ls "$dpkg/updates" 2>/dev/null | grep -qxE '[0-9]+' ||
-    dpkg-query -W -f '${db:Status-Eflag} ${db:Status-Status}\n' 2>/dev/null |
-    grep -qE '^reinstreq | (unpacked|half-installed|half-configured|triggers-awaited|triggers-pending)$'
+  ls "$dpkg/updates" 2>/dev/null | grep -xE '[0-9]+'
+  dpkg-query -W -f '${db:Status-Eflag} ${db:Status-Status} ${db:Status-Want} ${binary:Package} ${Version}\n' 2>/dev/null |
+    grep -E '^reinstreq |^[a-z]+ (unpacked|half-installed|half-configured|triggers-awaited|triggers-pending) '
 }
 
 state() {
-  cat "$dpkg/status" "$dpkg"/updates/[0-9]* 2>/dev/null | cksum
+  undone | cksum
+}
+
+lists() {
+  stat -c %Y /var/lib/apt/lists 2>/dev/null
 }
 
 needed() {
-  undone && [ "$(cat "$tried" 2>/dev/null)" != "$(state)" ] && ! changing && ! went_back && ! nearly_empty
+  [ -n "$(undone)" ] || return 1
+  now="$(state)"
+  said="$(cat "$tried" 2>/dev/null)"
+  [ "$said" != "$now" ] && [ "$said" != "$now $(lists)" ] && [ "$(grep -xF "$now" "$begun" 2>/dev/null | wc -l)" -lt 2 ] &&
+    ! changing && ! went_back && ! nearly_empty
 }
 
 within() {
   timeout -k 1m 30m "$@" 9>&-
+  code=$?
+  case $code in 124 | 137) hung=yes ;; esac
+  return $code
 }
 
 mend() {
@@ -50,10 +62,10 @@ mend() {
     -o Dpkg::Options::=--force-confold --no-remove "$@" --fix-broken install
 }
 
-gone() {
+remove() {
   names="$(dpkg-query -W -f '${db:Status-Want} ${db:Status-Status} ${binary:Package}\n' 2>/dev/null |
-    sed -nE "s/^$1 (unpacked|half-installed|half-configured) //p")"
-  [ -z "$names" ] || within dpkg "$2" $names
+    sed -nE 's/^(deinstall|purge) (unpacked|half-installed|half-configured) //p')"
+  [ -z "$names" ] || within dpkg --remove $names
 }
 
 if [ "$1" = needed ]; then
@@ -64,20 +76,26 @@ mkdir -p "${lock%/*}" "${tried%/*}"
 exec 9<>"$lock"
 chmod 600 "$lock"
 flock --fcntl --nonblock 9 || exit 0
+needed || exit 0
+trap 'rm -f "$lock.by" "$begun"' EXIT
+trap 'exit 1' HUP INT TERM
 printf 'solanum-finish-packages\n%s\n%s\n' "$$" "$(date +%s)" >"$lock.by"
-trap 'rm -f "$lock.by"' EXIT
+echo "$now" >>"$begun"
+sync "$begun"
 systemd-inhibit --what=sleep:shutdown:handle-lid-switch --who=SolanumOS --mode=block \
   --why="An update that was cut short is being finished" tail --pid=$$ -f /dev/null 9>&- &
 export DEBIAN_FRONTEND=noninteractive
+first="$now" hung='' unfound=''
 within dpkg --force-confdef --force-confold --configure -a
-[ $? -ne 124 ] || hung=yes
-gone deinstall --remove
-gone purge --purge
-if [ -z "$hung" ] && undone; then
+[ -n "$hung" ] || remove
+if [ -z "$hung" ] && [ -n "$(undone)" ]; then
   if mend --download-only; then
     mend
-  elif mend --simulate >/dev/null 2>&1; then
+  elif [ -n "$hung" ] || mend --simulate >/dev/null 2>&1; then
     exit 0
+  else
+    unfound=" $(lists)"
   fi
 fi
-state >"$tried"
+[ -z "$hung" ] || [ "$(state)" = "$first" ] || exit 0
+echo "$(state)$unfound" >"$tried"
