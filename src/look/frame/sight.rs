@@ -12,8 +12,8 @@ const NEAR: f64 = 8.0;
 
 impl Frame {
     pub(super) fn shown(&self) -> Vec<Row> {
-        let pages = self.inner.pages.borrow();
-        let shown = pages.iter().filter(|page| page.0.section.get_visible());
+        let pages = self.ranked().into_iter();
+        let shown = pages.filter(|page| page.0.section.get_visible());
         let rows = shown.flat_map(|page| page.rows());
         rows.filter(|row| row.get_visible() && row.is_child_visible())
             .collect()

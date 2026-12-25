@@ -4,8 +4,8 @@ use std::rc::{Rc, Weak as Gone};
 use gtk::prelude::*;
 use gtk4 as gtk;
 
-use super::Weak;
 use super::heading::{Heading, Place, head};
+use super::{Query, Weak};
 use crate::look::row::Row;
 use crate::look::{Weakly, caption};
 
@@ -61,7 +61,7 @@ impl Page {
     pub(super) fn new(
         frame: Weak,
         [id, label, help, group]: [&str; 4],
-        query: Rc<RefCell<Vec<String>>>,
+        query: Rc<RefCell<Query>>,
         [plain, slim]: [bool; 2],
     ) -> Page {
         let entry = gtk::ListBoxRow::new();
@@ -95,11 +95,11 @@ impl Page {
         let name = label.to_lowercase();
         let page_name = name.clone();
         list.set_filter_func(move |row| {
-            let words = query.borrow();
-            words.is_empty()
+            let query = query.borrow();
+            query.is_empty()
                 || row
                     .downcast_ref::<Row>()
-                    .is_none_or(|row| row.matches(&words, &page_name))
+                    .is_none_or(|row| row.matches(&query, &page_name))
         });
         let extras = gtk::Box::new(gtk::Orientation::Vertical, 16);
         extras.add_css_class("extras");
@@ -239,19 +239,25 @@ impl Page {
         self.0.frame.with(|frame| frame.layout());
     }
 
-    pub(super) fn due(&self, words: &[String], shown: bool) -> bool {
+    pub(super) fn due(&self, query: &Query, shown: bool) -> bool {
         let later = self.0.later.borrow();
         let Some(later) = later.as_ref() else {
             return false;
         };
-        let found = |word: &String| {
-            later.words.contains(word.as_str()) || self.0.name.contains(word.as_str())
-        };
-        if words.is_empty() {
+        if query.is_empty() {
             shown
         } else {
-            words.iter().all(found)
+            query.finds(&[&later.words, &self.0.name])
         }
+    }
+
+    pub(super) fn found(&self, query: &Query) -> bool {
+        let mut rows = self.rows().into_iter();
+        rows.any(|row| row.get_visible() && row.matches(query, &self.0.name))
+    }
+
+    pub(super) fn named(&self, query: &Query) -> bool {
+        !query.is_empty() && query.finds(&[&self.0.name])
     }
 
     pub(super) fn build(&self) {

@@ -16,7 +16,7 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 
-use super::frame::{Page, Place, WeakPage};
+use super::frame::{Page, Place, Query, WeakPage};
 use super::marks::{Mark, told};
 use super::{Heard, Hint, Weakly, caption, put, said};
 use crate::log;
@@ -457,11 +457,8 @@ impl Row {
         }
     }
 
-    pub(super) fn matches(&self, words: &[String], page: &str) -> bool {
-        let all = self.state().words.borrow();
-        words
-            .iter()
-            .all(|word| all.contains(word.as_str()) || page.contains(word.as_str()))
+    pub(super) fn matches(&self, query: &Query, page: &str) -> bool {
+        query.finds(&[&self.state().words.borrow(), page])
     }
 
     pub(super) fn placed(&self) -> Place {
