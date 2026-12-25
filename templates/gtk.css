@@ -824,16 +824,16 @@ list.pages > row:focus-visible:not(:selected) {
   outline-offset: -2px;
 }
 
-box.foot > box {
+box.below > box {
   background-color: {{ raise }};
 }
 
-box.foot > box.strip {
+box.below > box.strip {
   padding: 8px 16px;
   box-shadow: inset 0 1px 0 0 {{ line }};
 }
 
-box.foot:hover label.heading {
+box.below:hover label.heading {
   color: {{ fg }};
 }
 

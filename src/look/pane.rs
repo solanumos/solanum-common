@@ -41,7 +41,7 @@ struct Foot {
 impl Foot {
     fn new() -> Foot {
         let [root, cover] = [(); 2].map(|()| gtk::Box::new(gtk::Orientation::Vertical, 0));
-        root.add_css_class("foot");
+        root.add_css_class("below");
         root.set_valign(gtk::Align::End);
         root.set_visible(false);
         let strip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
