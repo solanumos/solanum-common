@@ -1,0 +1,17 @@
+#!/bin/sh
+set -e
+leave() {
+  pid=$$ pids='' count=0
+  while grep -qs '^0::/user\.slice/' "/proc/$pid/cgroup" && [ "$(stat -c %u "/proc/$pid")" = 0 ]; do
+    pids="$pids $pid"
+    count=$((count + 1))
+    pid="$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$pid/status")"
+  done
+  [ "$count" -gt 0 ] || return 0
+  busctl --quiet --timeout=5 call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
+    StartTransientUnit 'ssa(sv)a(sa(sv))' "solanum-packages-$$.scope" fail 3 \
+    PIDs au "$count" $pids CollectMode s inactive-or-failed OOMPolicy s continue 0
+}
+if [ "$1" = upgrade ] && [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
+  leave >/dev/null 2>&1 || true
+fi
