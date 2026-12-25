@@ -78,9 +78,8 @@ mod imp {
                 let place = gdk::Rectangle::new(at, top, own, high);
                 part.widget.size_allocate(&place, -1);
                 if let Some(under) = under.as_ref().filter(|_| part.text) {
-                    let own = under.usual.min(width - x);
-                    let at = if mirrored { width - x - own } else { x };
-                    let place = gdk::Rectangle::new(at, height + UNDER, own, low);
+                    let at = if mirrored { 0 } else { x };
+                    let place = gdk::Rectangle::new(at, height + UNDER, width - x, low);
                     under.widget.size_allocate(&place, -1);
                 }
                 x += wide;

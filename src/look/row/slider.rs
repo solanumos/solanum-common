@@ -130,7 +130,6 @@ impl Control for Slider {
         name.set_wrap(false);
         name.set_ellipsize(gtk::pango::EllipsizeMode::End);
         text.set_hexpand(false);
-        self.scale.set_hexpand(true);
         self.least.set(0);
         self.read();
     }
@@ -143,6 +142,7 @@ impl Row {
         let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, min, max, step);
         scale.set_value(value);
         scale.set_draw_value(false);
+        scale.set_hexpand(true);
         scale.set_focusable(false);
         let reading = caption("", "reading");
         reading.set_wrap(false);
