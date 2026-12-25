@@ -132,6 +132,7 @@ impl Pane {
             }
         });
         self.foot.root.add_controller(click);
+        self.slide.wheel(&self.foot.root, true);
     }
 
     fn count(&self) {

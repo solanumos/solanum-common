@@ -11,6 +11,7 @@ const RESTING: Duration = Duration::from_millis(850);
 const SEEN: Duration = Duration::from_millis(600);
 const GLIDE: f64 = 200_000.0;
 const TURN: f64 = 96.0;
+const FINGER: f64 = 2.5;
 const HAIR: f64 = 0.5;
 const LAID: u32 = 2;
 
@@ -187,27 +188,7 @@ impl Slide {
         along.connect_value_changed(move |_| with(&weak, Inner::stirred));
         let weak = Rc::downgrade(&self.0);
         along.connect_changed(move |_| with(&weak, Inner::changed));
-        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
-        wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = Rc::downgrade(&self.0);
-        wheel.connect_scroll(move |wheel, _, by| {
-            let inner = weak.upgrade().filter(|inner| inner.over(wheel));
-            let Some(inner) = inner else {
-                return glib::Propagation::Proceed;
-            };
-            inner.halt();
-            let clicked = wheel.unit() == gdk::ScrollUnit::Wheel;
-            inner.fingers.set(!clicked);
-            glib::Propagation::from(clicked && inner.turn(by))
-        });
-        let weak = Rc::downgrade(&self.0);
-        wheel.connect_scroll_end(move |_| {
-            with(&weak, |inner| {
-                inner.fingers.set(false);
-                inner.wait(STILL, Inner::still);
-            });
-        });
-        self.0.view.add_controller(wheel);
+        self.wheel(&self.0.view, false);
         let press = gtk::GestureClick::builder()
             .button(0)
             .propagation_phase(gtk::PropagationPhase::Capture)
@@ -220,6 +201,37 @@ impl Slide {
             });
         });
         self.0.view.add_controller(press);
+    }
+
+    pub(super) fn wheel(&self, over: &impl IsA<gtk::Widget>, beside: bool) {
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&self.0);
+        wheel.connect_scroll(move |wheel, _, by| {
+            let inner = weak.upgrade().filter(|inner| inner.over(wheel));
+            let Some(inner) = inner else {
+                return glib::Propagation::Proceed;
+            };
+            inner.halt();
+            let clicked = wheel.unit() == gdk::ScrollUnit::Wheel;
+            inner.fingers.set(!clicked);
+            if clicked {
+                return glib::Propagation::from(inner.turn(by));
+            }
+            if beside {
+                let along = inner.along();
+                along.set_value(along.value() + by * FINGER);
+            }
+            glib::Propagation::from(beside)
+        });
+        let weak = Rc::downgrade(&self.0);
+        wheel.connect_scroll_end(move |_| {
+            with(&weak, |inner| {
+                inner.fingers.set(false);
+                inner.wait(STILL, Inner::still);
+            });
+        });
+        over.add_controller(wheel);
     }
 }
 
