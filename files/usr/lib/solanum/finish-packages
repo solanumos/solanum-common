@@ -1,6 +1,7 @@
 #!/bin/sh
 tried=/var/lib/solanum/finish-packages
 begun=$tried.begun
+waits=/run/solanum/finish-packages
 lock=/run/solanum/changing
 power=/sys/class/power_supply
 dpkg=/var/lib/dpkg
@@ -47,7 +48,7 @@ lists() {
 needed() {
   [ -n "$(undone)" ] || return 1
   now="$(state)"
-  said="$(cat "$tried" 2>/dev/null)"
+  said="$(find "$tried" -mtime -7 -exec cat {} + 2>/dev/null)"
   [ "$said" != "$now" ] && [ "$said" != "$now $(lists)" ] && [ "$(grep -xF "$now" "$begun" 2>/dev/null | wc -l)" -lt 2 ] &&
     ! changing && ! went_back && ! nearly_empty
 }
@@ -88,12 +89,13 @@ systemd-inhibit --what=sleep:shutdown:handle-lid-switch --who=SolanumOS --mode=b
   --why="An update that was cut short is being finished" tail --pid=$$ -f /dev/null 9>&- &
 export DEBIAN_FRONTEND=noninteractive
 first="$now" hung='' unfound=''
-within dpkg --force-confdef --force-confold --configure -a
+[ "$(cat "$waits" 2>/dev/null)" = "$first" ] || within dpkg --force-confdef --force-confold --configure -a
 [ -n "$hung" ] || remove
 if [ -z "$hung" ] && [ -n "$(undone)" ]; then
   if mend --download-only; then
     mend
   elif [ -n "$hung" ] || mend --simulate >/dev/null 2>&1; then
+    state >"$waits"
     exit 0
   else
     unfound=" $(lists)"
