@@ -75,12 +75,18 @@ impl Frame {
             (_, Some(own)) => own,
             (Some(row), None) => [said(&[("Up Down", "move")]), row.hints(false)].concat(),
             (None, None) if listing => said(&[("Up Down", "pages"), ("Enter", "open")]),
-            (None, None) if searching && found => said(&[("Down", "results")]),
             (None, None) => Vec::new(),
         };
         let (sheet, pairs): (Vec<Hint>, Vec<Hint>) =
             pairs.into_iter().partition(|(keys, _)| keys == "?");
-        let tab = if listing { "rows" } else { "next" };
+        let between = self.extras().is_some();
+        let tab = match (listing, focus.is_some() && row.is_none() && searching) {
+            (true, _) if found => "rows",
+            (true, _) => "search",
+            (_, true) if found => "results",
+            _ if between => "next",
+            _ => "pages",
+        };
         let esc = if searching { "clear" } else { "close" };
         let always = [said(&[("Tab", tab)]), sheet, said(&[("Esc", esc)])].concat();
         self.tell(&pairs, &always);

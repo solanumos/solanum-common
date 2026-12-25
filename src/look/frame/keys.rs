@@ -2,7 +2,7 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 
-use super::Frame;
+use super::{Frame, Page};
 use crate::look::held::typing;
 use crate::look::row::Row;
 use crate::look::{Weakly, down, enters, press};
@@ -182,6 +182,20 @@ impl Frame {
         });
     }
 
+    pub(super) fn extras(&self) -> Option<gtk::Box> {
+        let focus = self.focused();
+        let within = |page: &&Page| {
+            let section = &page.0.section;
+            focus
+                .as_ref()
+                .is_some_and(|focus| focus.is_ancestor(section))
+        };
+        let page = self.inner.pages.borrow().iter().find(within).cloned();
+        let page = page.or_else(|| self.find(&self.current()));
+        page.map(|page| page.0.extras.clone())
+            .filter(|extras| extras.is_mapped())
+    }
+
     fn tab(&self, back: bool) {
         let inner = &self.inner;
         let focus = self.focused();
@@ -190,16 +204,7 @@ impl Frame {
                 .as_ref()
                 .is_some_and(|focus| focus.is_ancestor(widget))
         };
-        let page = inner
-            .pages
-            .borrow()
-            .iter()
-            .find(|page| within(page.0.section.upcast_ref()))
-            .cloned();
-        let page = page.or_else(|| self.find(&self.current()));
-        let extras = page
-            .map(|page| page.0.extras.clone())
-            .filter(|extras| extras.is_mapped());
+        let extras = self.extras();
         let direction = if back {
             gtk::DirectionType::TabBackward
         } else {
@@ -216,7 +221,8 @@ impl Frame {
             }
             _ => 0,
         };
-        for step in 1..3 {
+        let seeking = within(inner.search.upcast_ref());
+        for step in 1..=if seeking { 3 } else { 2 } {
             let next = if back {
                 (zone + 3 - step) % 3
             } else {
@@ -232,6 +238,9 @@ impl Frame {
             if moved {
                 return;
             }
+        }
+        if !inner.query.borrow().is_empty() {
+            inner.search.grab_focus();
         }
     }
 
