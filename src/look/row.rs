@@ -564,6 +564,8 @@ impl Row {
             title.remove(&state.whose);
             state.whose.set_valign(gtk::Align::Center);
             right.prepend(&state.whose);
+        } else {
+            title.set_layout_manager(Some(glib::Object::new::<title::Beside>()));
         }
     }
 
