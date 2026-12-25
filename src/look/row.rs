@@ -376,11 +376,28 @@ impl Row {
             found.show(status.filter(|_| !going));
         }
         state.mark.show(status.filter(|_| found.is_none() || going));
+        self.trim();
         if status == Some(Status::Fail) && found.is_none() {
             self.add_css_class("critical");
         } else {
             self.remove_css_class("critical");
         }
+    }
+
+    fn trim(&self) {
+        let state = self.state();
+        let title = state.name.parent();
+        let layout = title.and_then(|title| title.layout_manager());
+        if layout.is_none_or(|layout| !layout.is::<title::Beside>()) {
+            return;
+        }
+        let one = state.mark.widget().get_visible();
+        state.name.set_wrap(!one);
+        state.name.set_has_tooltip(one);
+        state.name.set_ellipsize(match one {
+            true => gtk::pango::EllipsizeMode::End,
+            false => gtk::pango::EllipsizeMode::None,
+        });
     }
 
     fn describe(&self) {
@@ -571,6 +588,11 @@ impl Row {
             right.prepend(&state.whose);
         } else {
             title.set_layout_manager(Some(glib::Object::new::<title::Beside>()));
+            state.name.connect_query_tooltip(|name, _, _, _, tooltip| {
+                tooltip.set_text(Some(&name.text()));
+                name.layout().is_ellipsized()
+            });
+            self.trim();
         }
     }
 
