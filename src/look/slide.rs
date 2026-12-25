@@ -59,6 +59,7 @@ struct Inner {
     placing: Cell<bool>,
     mending: Cell<bool>,
     turned: Cell<f64>,
+    foot: Cell<f64>,
 }
 
 impl Slide {
@@ -103,6 +104,7 @@ impl Slide {
             placing: Cell::new(false),
             mending: Cell::new(false),
             turned: Cell::new(0.0),
+            foot: Cell::new(0.0),
         }));
         slide.listen();
         slide
@@ -122,6 +124,10 @@ impl Slide {
 
     pub fn stop_at(&self, found: impl Fn(&Slide) -> Stops + 'static) {
         self.0.stops.replace(Some(Rc::new(found)));
+    }
+
+    pub(super) fn foot(&self, high: i32) {
+        self.0.foot.set(high.into());
     }
 
     pub(super) fn keep(&self) {
@@ -239,6 +245,13 @@ impl Inner {
         flags.contains(gtk::StateFlags::ACTIVE)
     }
 
+    fn page(&self) -> f64 {
+        match self.foot.get() {
+            foot if foot > 0.0 => f64::from(self.root.height()) - foot,
+            _ => self.along().page_size(),
+        }
+    }
+
     fn most(&self) -> f64 {
         let along = self.along();
         along.upper() - along.page_size()
@@ -326,7 +339,7 @@ impl Inner {
         }
         let still = self.waits.borrow().is_none() && self.glides.borrow().is_none();
         let goal = match (self.rest.get(), stops.held) {
-            (Rest::Top, Some(held)) if held.1 > self.along().page_size() + HAIR => {
+            (Rest::Top, Some(held)) if held.1 > self.page() + HAIR => {
                 let after = stops.at.iter().find(|stop| **stop > held.1 + HAIR);
                 let around = (held.0, after.copied().unwrap_or(f64::MAX));
                 Some(self.sight(0.0, around, held))
@@ -373,7 +386,7 @@ impl Inner {
     }
 
     fn middle(self: &Rc<Self>, own: Span) -> f64 {
-        let goal = (own.0 + own.1 - self.along().page_size()) / 2.0;
+        let goal = (own.0 + own.1 - self.page()) / 2.0;
         let nearest = self.stops().at.into_iter().min_by(|one, other| {
             let away = |stop: &f64| (stop - goal).abs();
             away(one).total_cmp(&away(other))
@@ -410,12 +423,11 @@ impl Inner {
     }
 
     fn sight(self: &Rc<Self>, from: f64, around: Span, own: Span) -> f64 {
-        let along = self.along();
-        let page = along.page_size();
+        let page = self.page();
         if page < HAIR {
             return from;
         }
-        let around = (around.0, around.1.min(along.upper()));
+        let around = (around.0, around.1.min(self.along().upper()));
         let fits = around.1 - around.0 <= page;
         let (low, high) = if fits { around } else { own };
         let stops = self.stops().at;
