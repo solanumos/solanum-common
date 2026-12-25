@@ -72,7 +72,7 @@ mend() {
 unpack_again() {
   names="$(dpkg-query -W -f '${db:Status-Eflag} ${db:Status-Want} ${db:Status-Status} ${binary:Package}=${Version}\n' 2>/dev/null |
     sed -nE 's/^(reinstreq (install|hold) [a-z-]+|ok (install|hold) half-installed) //p')"
-  [ -z "$names" ] || mend --reinstall $names
+  [ -z "$names" ] || mend --reinstall $(echo "$names" | sed 's/=.*//') || [ -n "$hung" ] || mend --reinstall $names
 }
 
 remove() {
