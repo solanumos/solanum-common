@@ -85,19 +85,18 @@ fn wide(parent: &gtk::Window) -> i32 {
     if room > 0 { usual.min(room) } else { usual }
 }
 
-fn listed(buttons: &gtk::Box) {
-    buttons.set_orientation(gtk::Orientation::Vertical);
-    buttons.set_halign(gtk::Align::Fill);
-    buttons.set_spacing(0);
-    buttons.add_css_class("answers");
-    let mut button = buttons.first_child();
-    while let Some(each) = button {
-        if let Some(word) = each.first_child().and_downcast::<gtk::Label>() {
+fn listed(answers: &[gtk::Button], buttons: &gtk::Box) -> gtk::Box {
+    let rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    rows.add_css_class("answers");
+    for button in answers {
+        if let Some(word) = button.first_child().and_downcast::<gtk::Label>() {
             word.set_xalign(0.0);
             word.set_wrap(true);
         }
-        button = each.next_sibling();
+        buttons.remove(button);
+        rows.append(button);
     }
+    rows
 }
 
 fn follow(parent: &gtk::Window, window: &gtk::Window) {
@@ -166,29 +165,29 @@ fn ask(
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 16);
     buttons.add_css_class("buttons");
     buttons.set_halign(gtk::Align::End);
-    let back = t("Go back", &[]);
-    for (at, word) in std::iter::once(back.as_str())
-        .chain(answers.words.iter().copied())
-        .enumerate()
-    {
+    let made = |word: &str, at: Option<usize>| {
         let button = gtk::Button::with_label(word);
-        if answers.main && at == answers.words.len() {
-            button.add_css_class("main");
-        }
         let (done, window) = (done.clone(), window.downgrade());
-        button.connect_clicked(move |_| {
-            window.with(|window| answer(&done, &window, at.checked_sub(1)))
-        });
+        button.connect_clicked(move |_| window.with(|window| answer(&done, &window, at)));
         buttons.append(&button);
+        button
+    };
+    let back = made(&t("Go back", &[]), None);
+    let words = answers.words.iter().enumerate();
+    let given: Vec<gtk::Button> = words.map(|(at, word)| made(word, Some(at))).collect();
+    let last = given.last().unwrap_or(&back);
+    if answers.main {
+        last.add_css_class("main");
     }
     column.append(&buttons);
     window.set_child(Some(&column));
     let needed = buttons.measure(gtk::Orientation::Horizontal, -1).1;
     if answers.words.len() >= MANY || needed > wide - INSIDE {
-        listed(&buttons);
+        let rows = listed(&given, &buttons);
+        column.insert_child_after(&rows, buttons.prev_sibling().as_ref());
     }
-    let given = field.and_then(|field| field.dynamic_cast_ref::<gtk::Editable>());
-    let given = given.map(EditableExt::text);
+    let typed = field.and_then(|field| field.dynamic_cast_ref::<gtk::Editable>());
+    let typed = typed.map(EditableExt::text);
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let (answered, weak) = (done.clone(), window.downgrade());
@@ -200,7 +199,7 @@ fn ask(
             let at = match (key, field) {
                 (gdk::Key::Escape, _) => None,
                 (key, Some(field)) if enters(key) => {
-                    if early && Some(gtk::Editable::text(field)) == given {
+                    if early && Some(gtk::Editable::text(field)) == typed {
                         return true;
                     }
                     Some(0)
@@ -224,13 +223,10 @@ fn ask(
         glib::Propagation::Proceed
     });
     window.present();
-    let goal = match answers.safe {
-        true => buttons.first_child(),
-        false => buttons.last_child(),
-    };
     match field {
         Some(field) => field.grab_focus(),
-        None => goal.is_some_and(|button| button.grab_focus()),
+        None if answers.safe => back.grab_focus(),
+        None => last.grab_focus(),
     };
 }
 

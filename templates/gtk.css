@@ -634,7 +634,7 @@ window.dialog box.buttons {
 }
 
 window.dialog box.answers {
-  margin: 16px -16px -8px;
+  margin: 16px -16px 0;
 }
 
 box.answers > button {
