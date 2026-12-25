@@ -13,6 +13,8 @@ use zbus::proxy::{Builder, CacheProperties, MethodFlags};
 use zbus::zvariant::{DynamicType, ObjectPath, OwnedValue, Type, Value};
 use zbus::{Connection, MatchRule, Message, MessageStream, Proxy};
 
+use crate::words::t;
+
 pub mod bluez;
 pub mod dunst;
 pub mod logind;
@@ -99,8 +101,16 @@ pub(crate) fn unreadable(what: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.to_string())
 }
 
-pub(crate) fn within<T>(
+fn silent(service: &str) -> io::Error {
+    let name = service.rsplit('.').next().unwrap_or(service);
+    let name = name.trim_end_matches(|last: char| last.is_ascii_digit());
+    let words = "%s didn't answer, so try again in a moment";
+    io::Error::new(io::ErrorKind::TimedOut, t(words, &[&name]))
+}
+
+fn within<T>(
     limit: Duration,
+    service: &str,
     work: impl Future<Output = zbus::Result<T>>,
 ) -> io::Result<T> {
     zbus::block_on(async {
@@ -108,10 +118,7 @@ pub(crate) fn within<T>(
         let timer = pin!(async_io::Timer::after(limit));
         match select(work, timer).await {
             Either::Left((done, _)) => done.map_err(failed),
-            Either::Right(_) => Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("the bus gave no answer in {} ms", limit.as_millis()),
-            )),
+            Either::Right(_) => Err(silent(service)),
         }
     })
 }
@@ -191,7 +198,7 @@ pub(crate) fn rule(text: &str) -> io::Result<MatchRule<'static>> {
 
 impl Bus {
     fn open(which: Which, limit: Duration) -> io::Result<Bus> {
-        let connection = within(limit, async {
+        let connection = within(limit, DAEMON, async {
             match which {
                 Which::System => Connection::system().await,
                 Which::Session => Connection::session().await,
@@ -253,7 +260,7 @@ impl Bus {
         } else {
             Default::default()
         };
-        let answer = within(self.limit, async {
+        let answer = within(self.limit, service, async {
             let proxy: Proxy = Builder::new(&self.connection)
                 .destination(service)?
                 .path(path)?
@@ -326,6 +333,7 @@ impl Bus {
         for rule in rules {
             stream.push(within(
                 self.limit,
+                DAEMON,
                 MessageStream::for_match_rule(rule.clone(), &bus.connection, Some(QUEUED)),
             )?);
         }
