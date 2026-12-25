@@ -74,12 +74,9 @@ impl Field {
         let text = self.secret.as_ref().map_or_else(shown, Password::text);
         match self.kind {
             Kind::Time => {
-                let Some(minutes) = minutes(&text) else {
-                    self.restore(row);
-                    return;
-                };
-                self.field.set_text(&clock(minutes));
-                row.report(clock(minutes));
+                let text = minutes(&text).map_or(text, clock);
+                self.field.set_text(&text);
+                row.report(text);
             }
             Kind::Text => row.report(text),
             Kind::Password => {
@@ -96,6 +93,12 @@ impl Field {
         if self.field.text() != value {
             self.field.set_text(&value);
         }
+    }
+
+    fn again(&self, typed: &str) {
+        self.field.set_text(typed);
+        self.field.grab_focus();
+        self.field.set_position(-1);
     }
 }
 
@@ -214,6 +217,19 @@ impl Row {
             .placeholder_text(t("Not set", &[]))
             .build();
         Row::field(label, Kind::Text, value, &entry, None)
+    }
+
+    pub fn refuse(&self, kept: &str) {
+        let typed = self.state().value.replace(kept.to_string());
+        self.describe();
+        self.with(|field: &Field| field.restore(self));
+        let weak = self.downgrade();
+        glib::idle_add_local_once(move || {
+            let here = weak.upgrade().filter(|row| row.is_focus());
+            if let Some(row) = here {
+                row.with(|field: &Field| field.again(&typed));
+            }
+        });
     }
 
     pub fn hint(self, words: &str) -> Row {
