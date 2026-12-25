@@ -70,7 +70,7 @@ mend() {
 }
 
 unpack_again() {
-  names="$(dpkg-query -W -f '${db:Status-Eflag} ${db:Status-Want} ${db:Status-Status} ${binary:Package}\n' 2>/dev/null |
+  names="$(dpkg-query -W -f '${db:Status-Eflag} ${db:Status-Want} ${db:Status-Status} ${binary:Package}=${Version}\n' 2>/dev/null |
     sed -nE 's/^(reinstreq (install|hold) [a-z-]+|ok (install|hold) half-installed) //p')"
   [ -z "$names" ] || mend --reinstall $names
 }
@@ -103,7 +103,8 @@ first="$now" hung='' unfound=''
 [ -n "$hung" ] || remove
 if [ -z "$hung" ] && [ -n "$(undone)" ]; then
   if mend --download-only; then
-    mend && unpack_again
+    mend
+    [ -n "$hung" ] || unpack_again
   elif [ -n "$hung" ] || mend --simulate >/dev/null 2>&1; then
     [ -n "$(journal)" ] || state >"$waits"
     exit 0
