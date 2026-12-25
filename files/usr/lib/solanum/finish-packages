@@ -29,8 +29,12 @@ nearly_empty() {
   [ -n "$used" ]
 }
 
-undone() {
+journal() {
   ls "$dpkg/updates" 2>/dev/null | grep -xE '[0-9]+'
+}
+
+undone() {
+  journal
   dpkg-query -W -f '${db:Status-Eflag} ${db:Status-Status} ${db:Status-Want} ${binary:Package} ${Version}\n' 2>/dev/null |
     grep -E '^reinstreq |^[a-z]+ (unpacked|half-installed|half-configured|triggers-awaited|triggers-pending) '
 }
@@ -101,7 +105,7 @@ if [ -z "$hung" ] && [ -n "$(undone)" ]; then
   if mend --download-only; then
     mend && unpack_again
   elif [ -n "$hung" ] || mend --simulate >/dev/null 2>&1; then
-    state >"$waits"
+    [ -n "$(journal)" ] || state >"$waits"
     exit 0
   else
     unfound=" $(lists)"
