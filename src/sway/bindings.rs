@@ -9,6 +9,7 @@ use crate::{awk, paths};
 const DEPTH: usize = 10;
 const MOST: u64 = 16 << 20;
 const LOCKED: char = '\u{1c}';
+const LISTENS: &str = "solanum-keys";
 const ORDER: [&str; 4] = ["Super", "Ctrl", "Alt", "Shift"];
 const BUTTONS: [(&str, &str); 7] = [
     ("button1", "Left button"),
@@ -417,6 +418,7 @@ fn code(key: &Key) -> String {
 struct Keys {
     vars: HashMap<String, String>,
     name: String,
+    listens: bool,
     ids: Vec<String>,
     seen: HashSet<String>,
     names: HashMap<String, String>,
@@ -468,6 +470,14 @@ impl Keys {
             return;
         }
         let first = field(1).to_ascii_lowercase();
+        if first == "mode" {
+            self.listens = field(2).trim_matches(['"', '\'']) == LISTENS;
+        }
+        if self.listens {
+            self.listens = first != "}";
+            self.name.clear();
+            return;
+        }
         if first == "set" && field(2).starts_with('$') {
             let value = set_value(record).unwrap_or(record);
             self.vars.insert(field(2).to_string(), value.to_string());
