@@ -2097,7 +2097,7 @@ impl Screen {
         } else {
             let mut marks = seen.steps.iter();
             let failed = marks.any(|step| matches!(step, Step::Mark(Status::Fail, _)));
-            let none = "No administrator allowed it, so nothing changed";
+            let none = "No password was given, so nothing changed";
             let why = match refused {
                 true => t(none, &[]),
                 false => ending.to_string(),
