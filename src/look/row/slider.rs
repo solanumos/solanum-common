@@ -120,6 +120,10 @@ impl Control for Slider {
         BESIDE
     }
 
+    fn folds(&self) -> bool {
+        true
+    }
+
     fn slim(&self, row: &Row, text: &gtk::Widget) {
         let name = &row.state().name;
         name.set_max_width_chars(1);

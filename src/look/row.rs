@@ -55,6 +55,10 @@ trait Control {
         SENTENCE
     }
 
+    fn folds(&self) -> bool {
+        false
+    }
+
     fn dress(&self) {}
 
     fn slim(&self, _row: &Row, _text: &gtk::Widget) {}
@@ -553,7 +557,8 @@ impl Row {
         text.set_spacing(0);
         state.help.set_halign(gtk::Align::Fill);
         state.help.set_max_width_chars(-1);
-        line.set_layout_manager(Some(line::Line::new(state.control.sentence())));
+        let (most, folds) = (state.control.sentence(), state.control.folds());
+        line.set_layout_manager(Some(line::Line::new(most, folds)));
         let ends = [&state.whose, &state.beside].map(|label| label.parent());
         let [Some(title), Some(right)] = ends.map(|parent| parent.and_downcast::<gtk::Box>())
         else {
