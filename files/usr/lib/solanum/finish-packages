@@ -74,7 +74,7 @@ unpack_again() {
 remove() {
   names="$(dpkg-query -W -f '${db:Status-Want} ${db:Status-Status} ${binary:Package}\n' 2>/dev/null |
     sed -nE 's/^(deinstall|purge) (unpacked|half-installed|half-configured) //p')"
-  [ -z "$names" ] || within dpkg --remove $names
+  [ -z "$names" ] || within dpkg --force-remove-reinstreq --remove $names
 }
 
 if [ "$1" = needed ]; then
