@@ -9,7 +9,7 @@ use crate::{awk, paths};
 const DEPTH: usize = 10;
 const MOST: u64 = 16 << 20;
 const LOCKED: char = '\u{1c}';
-const LISTENS: &str = "solanum-keys";
+const LISTENS: &str = "NEW KEYS";
 const ORDER: [&str; 4] = ["Super", "Ctrl", "Alt", "Shift"];
 const BUTTONS: [(&str, &str); 7] = [
     ("button1", "Left button"),
@@ -471,7 +471,7 @@ impl Keys {
         }
         let first = field(1).to_ascii_lowercase();
         if first == "mode" {
-            self.listens = field(2).trim_matches(['"', '\'']) == LISTENS;
+            self.listens = record.split('"').nth(1) == Some(LISTENS);
         }
         if self.listens {
             self.listens = first != "}";
