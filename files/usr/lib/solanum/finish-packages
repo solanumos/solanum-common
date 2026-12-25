@@ -72,7 +72,9 @@ mend() {
 unpack_again() {
   names="$(dpkg-query -W -f '${db:Status-Eflag} ${db:Status-Want} ${db:Status-Status} ${binary:Package}=${Version}\n' 2>/dev/null |
     sed -nE 's/^(reinstreq (install|hold) [a-z-]+|ok (install|hold) half-installed) //p')"
-  [ -z "$names" ] || mend --reinstall $(echo "$names" | sed 's/=.*//') || [ -n "$hung" ] || mend --reinstall $names
+  [ -n "$names" ] || return 0
+  mend "$@" --reinstall $(echo "$names" | sed 's/=.*//') && return
+  [ -z "$hung" ] && mend "$@" --reinstall $names
 }
 
 remove() {
@@ -102,10 +104,10 @@ first="$now" hung='' unfound=''
 [ "$(cat "$waits" 2>/dev/null)" = "$first" ] || within dpkg --force-confdef --force-confold --configure -a
 [ -n "$hung" ] || remove
 if [ -z "$hung" ] && [ -n "$(undone)" ]; then
-  if mend --download-only; then
+  if mend --download-only && unpack_again --download-only; then
     mend
     [ -n "$hung" ] || unpack_again
-  elif [ -n "$hung" ] || mend --simulate >/dev/null 2>&1; then
+  elif [ -n "$hung" ] || { mend --simulate && unpack_again --simulate; } >/dev/null 2>&1; then
     [ -n "$(journal)" ] || state >"$waits"
     exit 0
   else
