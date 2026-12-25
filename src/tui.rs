@@ -572,14 +572,10 @@ impl Row {
     fn shown(&self) -> String {
         let (full, empty) = squares();
         match &self.kind {
-            Kind::Toggle => {
-                let (on, off) = (t("On", &[]), t("Off", &[]));
-                let across = wide(&on).max(wide(&off));
-                match self.value == "yes" {
-                    true => format!("{full} {}", pad(&on, across)),
-                    false => format!("{empty} {}", pad(&off, across)),
-                }
-            }
+            Kind::Toggle => match self.value == "yes" {
+                true => format!("{full} {}", t("On", &[])),
+                false => format!("{empty} {}", t("Off", &[])),
+            },
             Kind::Choice(choices) => named(choices, &self.value).to_string(),
             Kind::Slider { min, max, .. } => {
                 let reading = awk::text(awk::value(&self.value));
