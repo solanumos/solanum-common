@@ -1137,8 +1137,8 @@ impl Page {
         }
         let own = match row {
             Some(row) => match &row.kind {
-                Kind::Toggle if self.searching => vec![hint("Enter", "flip")],
-                Kind::Toggle => vec![hint("Space", "flip")],
+                Kind::Toggle if self.searching => vec![hint("Enter", "on or off")],
+                Kind::Toggle => vec![hint("Space", "on or off")],
                 Kind::Choice(_) => vec![hint("Left Right", "change"), hint("Enter", "choose")],
                 Kind::Slider { .. } => vec![hint("Left Right", "change")],
                 Kind::Time | Kind::Text => vec![hint("Enter", "edit")],
