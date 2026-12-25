@@ -135,6 +135,7 @@ impl Mark {
             .build();
         root.add_css_class("mark");
         let pattern = plain();
+        pattern.add_css_class("sign");
         pattern.set_content_width(SIZE);
         pattern.set_content_height(SIZE);
         pattern.set_valign(gtk::Align::Center);
@@ -155,12 +156,19 @@ impl Mark {
             },
         };
         let beat = mark.beat.clone();
-        mark.pattern.set_draw_func(move |area, cr, _, _| {
+        mark.pattern.set_draw_func(move |area, cr, width, height| {
             paint(area, cr);
+            let times = (width.min(height) / SIZE).max(1);
+            let [left, top] = [width, height].map(|room| (room - SIZE * times) / 2);
             for y in 0..SIZE {
                 for x in 0..SIZE {
                     if lit(beat.status.get(), x, y, beat.phase.get()) {
-                        cr.rectangle(x.into(), y.into(), 1.0, 1.0);
+                        cr.rectangle(
+                            (left + x * times).into(),
+                            (top + y * times).into(),
+                            times.into(),
+                            times.into(),
+                        );
                     }
                 }
             }
