@@ -149,9 +149,10 @@ impl Pane {
             return;
         };
         let strip = foot.strip.measure(gtk::Orientation::Vertical, -1).1;
-        self.slide.foot(strip);
+        let roomy = whole > f64::from(strip) * 2.0;
+        self.slide.foot(if roomy { strip } else { 0 });
         let value = view.vadjustment().value();
-        let more = end > value + whole + HAIR;
+        let more = roomy && end > value + whole + HAIR;
         view.set_margin_bottom(if more { strip } else { 0 });
         foot.root.set_visible(more);
         if !more {
