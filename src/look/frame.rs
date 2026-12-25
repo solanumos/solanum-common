@@ -513,7 +513,11 @@ impl Frame {
     fn ranked(&self) -> Vec<Page> {
         let mut pages = self.inner.pages.borrow().clone();
         let query = self.inner.query.borrow();
-        pages.sort_by_key(|page| !page.named(&query));
+        let sections = self.inner.sections.upcast_ref::<gtk::Widget>();
+        pages.sort_by_key(|page| {
+            let below = page.0.section.parent().as_ref() == Some(sections);
+            (below, !page.named(&query))
+        });
         pages
     }
 
