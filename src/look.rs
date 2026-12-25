@@ -14,7 +14,7 @@ mod slide;
 
 use std::sync::OnceLock;
 
-pub use dialog::{choose, confirm, input, input_as, password, password_as};
+pub use dialog::{choose, choose_or, confirm, input, input_as, input_or, password, password_as};
 pub use frame::{Frame, Heading, Page, SIDE, WeakPage};
 pub use gtk4 as gtk;
 pub use gtk4_layer_shell as layer_shell;

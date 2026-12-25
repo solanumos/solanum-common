@@ -19,6 +19,7 @@ type Done = Rc<RefCell<Option<Box<dyn FnOnce(Option<usize>)>>>>;
 
 struct Answers<'a> {
     words: &'a [&'a str],
+    leave: &'a str,
     main: bool,
     safe: bool,
 }
@@ -172,7 +173,10 @@ fn ask(
         buttons.append(&button);
         button
     };
-    let back = made(&t("Go back", &[]), None);
+    let back = match answers.leave {
+        "" => made(&t("Go back", &[]), None),
+        leave => made(leave, None),
+    };
     let words = answers.words.iter().enumerate();
     let given: Vec<gtk::Button> = words.map(|(at, word)| made(word, Some(at))).collect();
     let last = given.last().unwrap_or(&back);
@@ -236,8 +240,19 @@ pub fn choose(
     answers: &[&str],
     answered: impl FnOnce(Option<usize>) + 'static,
 ) {
+    choose_or(parent, text, answers, "", answered);
+}
+
+pub fn choose_or(
+    parent: &impl IsA<gtk::Window>,
+    text: &str,
+    answers: &[&str],
+    leave: &str,
+    answered: impl FnOnce(Option<usize>) + 'static,
+) {
     let answers = Answers {
         words: answers,
+        leave,
         main: false,
         safe: true,
     };
@@ -252,6 +267,7 @@ pub fn confirm(
 ) {
     let answers = Answers {
         words: &[answer],
+        leave: "",
         main: true,
         safe: false,
     };
@@ -274,12 +290,23 @@ pub fn input_as(
     answer: &str,
     answered: impl FnOnce(Option<String>) + 'static,
 ) {
+    input_or(parent, text, value, [answer, ""], answered);
+}
+
+pub fn input_or(
+    parent: &impl IsA<gtk::Window>,
+    text: &str,
+    value: &str,
+    [answer, leave]: [&str; 2],
+    answered: impl FnOnce(Option<String>) + 'static,
+) {
     let entry = gtk::Entry::builder().text(value).build();
     entry.update_property(&[gtk::accessible::Property::Label(text)]);
     let field = entry.clone();
     let done = move |at: Option<usize>| answered(at.map(|_| field.text().to_string()));
     let answers = Answers {
         words: &[answer],
+        leave,
         main: true,
         safe: true,
     };
@@ -305,6 +332,7 @@ pub fn password_as(
     let done = move |at: Option<usize>| answered(at.map(|_| typed.text()));
     let answers = Answers {
         words: &[answer],
+        leave: "",
         main: true,
         safe: true,
     };
