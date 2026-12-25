@@ -23,7 +23,7 @@ use crate::events::{self, Ending, Event, Events, Kind as Said};
 use crate::print::{bar, squares};
 use crate::privilege::{self, DISMISSED, NOT_ALLOWED, Root};
 use crate::status::{Status, console};
-use crate::text::{cut, pad, wide, wrapped};
+use crate::text::{begins, cut, pad, wide, wrapped};
 use crate::words::t;
 
 const PAGE: usize = 90;
@@ -220,6 +220,14 @@ fn found(text: &str, filter: &str) -> bool {
         .to_lowercase()
         .split_whitespace()
         .all(|word| text.contains(word))
+}
+
+fn begun(text: &str, filter: &str) -> bool {
+    let text = text.to_lowercase();
+    filter
+        .to_lowercase()
+        .split_whitespace()
+        .all(|word| begins(&text, word))
 }
 
 fn yes(on: bool) -> String {
@@ -499,8 +507,8 @@ impl Row {
         !matches!(self.kind, Kind::Heading)
     }
 
-    fn matches(&self, filter: &str) -> bool {
-        self.selectable() && found(&self.words, filter)
+    fn matches(&self, filter: &str, finds: fn(&str, &str) -> bool) -> bool {
+        self.selectable() && finds(&self.words, filter)
     }
 
     fn acts(&self) -> bool {
@@ -686,9 +694,20 @@ impl Page {
     }
 
     fn shown(&self) -> Vec<usize> {
-        (0..self.rows.len())
-            .filter(|at| self.filter.is_empty() || self.rows[*at].matches(&self.filter))
-            .collect()
+        let all = 0..self.rows.len();
+        if self.filter.is_empty() {
+            return all.collect();
+        }
+        let matching = |finds: fn(&str, &str) -> bool| -> Vec<usize> {
+            let rows = all.clone();
+            rows.filter(|at| self.rows[*at].matches(&self.filter, finds))
+                .collect()
+        };
+        let shown = matching(begun);
+        match shown.is_empty() {
+            true => matching(found),
+            false => shown,
+        }
     }
 
     fn current(&self) -> Option<usize> {
