@@ -20,6 +20,20 @@ const BUTTONS: [(&str, &str); 7] = [
     ("button8", "Back button"),
     ("button9", "Forward button"),
 ];
+const SPOKEN: [(&str, &str); 12] = [
+    ("Return", "Enter"),
+    ("Escape", "Esc"),
+    ("XF86AudioRaiseVolume", "Volume up"),
+    ("XF86AudioLowerVolume", "Volume down"),
+    ("XF86AudioMute", "Mute"),
+    ("XF86AudioMicMute", "Microphone mute"),
+    ("XF86AudioPlay", "Play"),
+    ("XF86AudioNext", "Next"),
+    ("XF86AudioPrev", "Previous"),
+    ("XF86MonBrightnessUp", "Brightness up"),
+    ("XF86MonBrightnessDown", "Brightness down"),
+    ("XF86PowerOff", "Power"),
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Binding {
@@ -33,6 +47,16 @@ impl fmt::Display for Binding {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(out, "{}\t{}\t{}", self.chord, self.name, self.command)
     }
+}
+
+pub fn spoken(chord: &str) -> String {
+    let (keys, when) = chord.split_at(chord.find(" (").unwrap_or(chord.len()));
+    let word = |key| {
+        let found = SPOKEN.iter().find(|(name, _)| *name == key);
+        found.map_or(key, |(_, word)| *word)
+    };
+    let keys: Vec<&str> = keys.split('+').map(word).collect();
+    keys.join("+") + when
 }
 
 fn path(bytes: &[u8]) -> &OsStr {
