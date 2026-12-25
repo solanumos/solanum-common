@@ -643,26 +643,63 @@ box.answers > button {
   padding: 0 16px;
   border: none;
   background-color: transparent;
-  color: {{ fg }};
+  background-image: -gtk-icontheme("pan-end-symbolic");
+  background-position: calc(100% - 12px) center;
+  background-repeat: no-repeat;
+  background-size: 16px 16px;
+  color: {{ fg-2 }};
   box-shadow: none;
   transform: none;
 }
 
+box.answers > button:dir(rtl) {
+  background-image: -gtk-icontheme("pan-start-symbolic");
+  background-position: 12px center;
+}
+
 box.answers > button > label {
+  padding: 8px 24px 8px 0;
   font-family: "{{ body }}", sans-serif;
   font-size: {{ body-size_pt }}pt;
   text-transform: none;
   letter-spacing: 0;
+  color: {{ fg }};
+  box-shadow: inset 0 1px 0 0 {{ line }};
+}
+
+box.answers > button > label:dir(rtl) {
+  padding: 8px 0 8px 24px;
+}
+
+box.answers > button:last-child > label {
+  box-shadow: inset 0 1px 0 0 {{ line }}, inset 0 -1px 0 0 {{ line }};
 }
 
 box.answers > button:hover {
   background-color: {{ dim }};
+  color: {{ fg }};
 }
 
 window.dialog box.answers > button:focus {
   background-color: {{ accent }};
   color: {{ bg }};
   outline: none;
+}
+
+box.answers > button:focus > label {
+  color: {{ bg }};
+}
+
+box.answers > button:focus > label,
+box.answers > button:hover > label,
+box.answers > button:focus + button > label,
+box.answers > button:hover + button > label {
+  box-shadow: none;
+}
+
+box.answers > button:focus + button:last-child:not(:hover) > label,
+box.answers > button:hover + button:last-child:not(:focus) > label {
+  box-shadow: inset 0 -1px 0 0 {{ line }};
 }
 
 list.rows > row {

@@ -93,6 +93,7 @@ fn listed(answers: &[gtk::Button], buttons: &gtk::Box) -> gtk::Box {
         if let Some(word) = button.first_child().and_downcast::<gtk::Label>() {
             word.set_xalign(0.0);
             word.set_wrap(true);
+            word.set_max_width_chars(1);
         }
         buttons.remove(button);
         rows.append(button);
