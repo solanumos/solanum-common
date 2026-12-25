@@ -21,12 +21,19 @@ needed() {
   ! changing && ! went_back && undone
 }
 
+mend() {
+  apt-get -y -o Dpkg::Use-Pty=0 -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef \
+    -o Dpkg::Options::=--force-confold --no-remove "$@" --fix-broken install
+}
+
 if [ "$1" = needed ]; then
   needed
   exit
 fi
 export DEBIAN_FRONTEND=noninteractive
 dpkg --force-confdef --force-confold --configure -a
-! undone || apt-get -y -o Dpkg::Use-Pty=0 -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef \
-  -o Dpkg::Options::=--force-confold --no-remove --fix-broken install
+if undone; then
+  mend --download-only || exit 0
+  mend
+fi
 touch "$tried"
