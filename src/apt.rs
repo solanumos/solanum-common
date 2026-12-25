@@ -30,6 +30,10 @@ const PARTLY: [&str; 2] = [
     "W: Failed to fetch",
     "W: Some index files failed to download",
 ];
+const IMAGES: [&str; 2] = [
+    "Processing triggers for dracut ",
+    "Processing triggers for initramfs-tools ",
+];
 const UPDATES: &str = "var/lib/dpkg/updates";
 const STATUS: &str = "var/lib/dpkg/status";
 const LOCKS: [&str; 4] = [
@@ -825,6 +829,9 @@ impl Heard<'_> {
             if line.starts_with("E:") || line.starts_with("W:") {
                 self.errors.push(line.to_string());
             }
+            if IMAGES.iter().any(|start| line.starts_with(start)) {
+                self.progress.image(self.each);
+            }
             (self.each)(Event::new(Kind::Log, line));
             return;
         }
@@ -911,6 +918,11 @@ impl Progress {
             )),
             _ => {}
         }
+    }
+
+    fn image(&mut self, each: &mut dyn FnMut(Event)) {
+        let step = self.step.unwrap_or(Step::SettingUp);
+        self.moved(step, self.done, &t("Building the boot image", &[]), each);
     }
 
     fn moved(&mut self, next: Step, percent: u64, text: &str, each: &mut dyn FnMut(Event)) {
