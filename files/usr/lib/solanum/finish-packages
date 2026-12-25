@@ -39,7 +39,9 @@ state() {
 }
 
 lists() {
-  stat -c %Y /var/lib/apt/lists 2>/dev/null
+  folder=/var/lib/apt/lists
+  eval "$(apt-config shell folder Dir::State::lists/d 2>/dev/null)"
+  stat -c %Y "$folder" 2>/dev/null
 }
 
 needed() {
