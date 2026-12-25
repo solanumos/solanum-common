@@ -1702,7 +1702,7 @@ impl Screen {
                         choices.iter().map(|(_, label)| label.as_str()).collect();
                     let title = page.rows[at].label.clone();
                     let now = named(&choices, &page.rows[at].value);
-                    if let Some(label) = self.choose_from(&title, &[], &labels, now)? {
+                    if let Some(label) = self.choose_from(&title, &[], &labels, [now, ""])? {
                         if let Some((value, _)) = choices.iter().find(|(_, each)| *each == label) {
                             let row = &mut page.rows[at];
                             if row.value != *value {
@@ -1752,7 +1752,17 @@ impl Screen {
         lines: &[&str],
         items: &[&str],
     ) -> io::Result<Option<String>> {
-        self.choose_from(title, lines, items, "")
+        self.choose_or(title, lines, items, "")
+    }
+
+    pub fn choose_or(
+        &mut self,
+        title: &str,
+        lines: &[&str],
+        items: &[&str],
+        leave: &str,
+    ) -> io::Result<Option<String>> {
+        self.choose_from(title, lines, items, ["", leave])
     }
 
     fn choose_from(
@@ -1760,13 +1770,17 @@ impl Screen {
         title: &str,
         lines: &[&str],
         items: &[&str],
-        now: &str,
+        [now, leave]: [&str; 2],
     ) -> io::Result<Option<String>> {
-        let back = t("Go back", &[]);
+        let back = match leave {
+            "" => t("Go back", &[]),
+            leave => leave.to_string(),
+        };
         let mut asking = Asking {
             title,
             lines,
             now,
+            leave,
             many: items.len() >= FEW,
             filter: String::new(),
             top: 0,
@@ -1814,7 +1828,18 @@ impl Screen {
     }
 
     pub fn confirm(&mut self, title: &str, lines: &[&str], yes: &str) -> io::Result<bool> {
-        Ok(self.choose(title, lines, &[yes])?.as_deref() == Some(yes))
+        self.confirm_or(title, lines, yes, "")
+    }
+
+    pub fn confirm_or(
+        &mut self,
+        title: &str,
+        lines: &[&str],
+        yes: &str,
+        leave: &str,
+    ) -> io::Result<bool> {
+        let given = self.choose_or(title, lines, &[yes], leave)?;
+        Ok(given.as_deref() == Some(yes))
     }
 
     fn field(
@@ -1822,7 +1847,7 @@ impl Screen {
         title: &str,
         above: &[&str],
         value: &str,
-        enter: &str,
+        ends: [&str; 2],
         secret: bool,
     ) -> io::Result<Option<String>> {
         let mut text = value.to_string();
@@ -1831,7 +1856,7 @@ impl Screen {
                 true => "*".repeat(text.chars().count()),
                 false => text.clone(),
             };
-            self.paint(PAGE, |area| written(title, above, &shown, enter, area))?;
+            self.paint(PAGE, |area| written(title, above, &shown, ends, area))?;
             let Some(key) = self.key(None)? else {
                 continue;
             };
@@ -1859,11 +1884,21 @@ impl Screen {
         value: &str,
         enter: &str,
     ) -> io::Result<Option<String>> {
-        self.field(title, lines, value, enter, false)
+        self.input_or(title, lines, value, [enter, ""])
+    }
+
+    pub fn input_or(
+        &mut self,
+        title: &str,
+        lines: &[&str],
+        value: &str,
+        ends: [&str; 2],
+    ) -> io::Result<Option<String>> {
+        self.field(title, lines, value, ends, false)
     }
 
     pub fn password(&mut self, title: &str) -> io::Result<Option<String>> {
-        self.field(title, &[], "", &t("go on", &[]), true)
+        self.field(title, &[], "", [&t("go on", &[]), ""], true)
     }
 
     pub fn view(&mut self, title: &str, lines: &[String]) -> io::Result<()> {
@@ -2042,10 +2077,15 @@ impl Screen {
                     let given = match event.kind {
                         Said::Choose => {
                             let items: Vec<&str> = event.items.iter().map(String::as_str).collect();
-                            self.choose(&event.text, &above, &items)?
+                            self.choose_or(&event.text, &above, &items, &event.leave)?
                         }
                         Said::Password => self.password(&event.text)?,
-                        _ => self.input_as(&event.text, &above, "", &t("go on", &[]))?,
+                        _ => self.input_or(
+                            &event.text,
+                            &above,
+                            "",
+                            [&t("go on", &[]), &event.leave],
+                        )?,
                     };
                     match given {
                         Some(text) => {
@@ -2124,6 +2164,7 @@ struct Asking<'a> {
     title: &'a str,
     lines: &'a [&'a str],
     now: &'a str,
+    leave: &'a str,
     many: bool,
     filter: String,
     top: usize,
@@ -2143,10 +2184,23 @@ fn asked(title: &str, lines: &[&str], room: usize) -> Vec<Drawn> {
     asked
 }
 
-fn written(title: &str, above: &[&str], shown: &str, enter: &str, area: Rect) -> Vec<Drawn> {
+fn escape(leave: &str) -> (String, String) {
+    match leave {
+        "" => hint("Esc", "go back"),
+        leave => ("Esc".to_string(), leave.to_lowercase()),
+    }
+}
+
+fn written(
+    title: &str,
+    above: &[&str],
+    shown: &str,
+    [enter, leave]: [&str; 2],
+    area: Rect,
+) -> Vec<Drawn> {
     let (room, height) = (across(area), area.height as usize);
     let enter = (String::from("Enter"), enter.to_string());
-    let keys = hints(&[enter], hint("Esc", "go back"), room, 1);
+    let keys = hints(&[enter], escape(leave), room, 1);
     let mut lines = asked(title, above, room);
     lines.truncate(height.saturating_sub(1 + keys.len()));
     let shown = tail(&format!("{shown}_"), room);
@@ -2164,7 +2218,7 @@ impl Asking<'_> {
             keys.push(hint("Type", "to search"));
         }
         let leaves = match self.filter.is_empty() {
-            true => hint("Esc", "go back"),
+            true => escape(self.leave),
             false => hint("Esc", "clear"),
         };
         let keys = hints(&keys, leaves, room, 1);
