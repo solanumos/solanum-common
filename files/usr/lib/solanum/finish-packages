@@ -1,0 +1,32 @@
+#!/bin/sh
+tried=/run/solanum-finish-packages
+dpkg=/var/lib/dpkg
+
+changing() {
+  lock="$(stat -c %i "$dpkg/lock-frontend" 2>/dev/null)" && grep -q ":$lock " /proc/locks
+}
+
+went_back() {
+  [ -e /run/solanum/restore-point ] || findmnt -no FSROOT / 2>/dev/null | grep -q '^/@-'
+}
+
+undone() {
+  ls "$dpkg/updates" 2>/dev/null | grep -qxE '[0-9]+' ||
+    dpkg-query -W -f '${db:Status-Eflag} ${db:Status-Status}\n' 2>/dev/null |
+    grep -qE '^reinstreq | (unpacked|half-installed|half-configured|triggers-awaited|triggers-pending)$'
+}
+
+needed() {
+  [ ! -e "$tried" ] || [ "$dpkg/status" -nt "$tried" ] || [ "$dpkg/updates" -nt "$tried" ] || return 1
+  ! changing && ! went_back && undone
+}
+
+if [ "$1" = needed ]; then
+  needed
+  exit
+fi
+export DEBIAN_FRONTEND=noninteractive
+dpkg --force-confdef --force-confold --configure -a
+! undone || apt-get -y -o Dpkg::Use-Pty=0 -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef \
+  -o Dpkg::Options::=--force-confold --no-remove --fix-broken install
+touch "$tried"

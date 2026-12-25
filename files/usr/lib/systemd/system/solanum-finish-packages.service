@@ -1,0 +1,8 @@
+[Unit]
+Description=Finish a change of the packages that was cut short
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/lib/solanum/finish-packages needed
+ExecStart=-/usr/bin/systemd-inhibit --what=sleep:shutdown:handle-lid-switch --who=SolanumOS "--why=An update that was cut short is being finished" /usr/lib/solanum/finish-packages
+Nice=10
