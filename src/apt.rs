@@ -651,7 +651,7 @@ impl Run {
             .map(|arg| arg.to_string())
             .collect();
         let (ending, _) = self.follow("dpkg", &args, FINISHING, None, each, &|| false);
-        if ending.ok() {
+        if ending.ok() && !self.interrupted() {
             each(Event::new(
                 Kind::Ok,
                 &t("Finished what dpkg left undone", &[]),
