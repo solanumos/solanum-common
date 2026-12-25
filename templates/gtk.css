@@ -1050,6 +1050,14 @@ list.rows > row box.mark > label.word {
   min-width: 0;
 }
 
+box.says > box.mark {
+  min-height: 15pt;
+}
+
+list.rows > row:disabled box.says > box.mark {
+  color: {{ fg }};
+}
+
 box.mark.chip {
   min-height: 15pt;
   padding: 0 6px;

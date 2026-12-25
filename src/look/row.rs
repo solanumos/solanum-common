@@ -98,6 +98,37 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::Actionable, gtk::Buildable, gtk::ConstraintTarget;
 }
 
+struct Says {
+    line: gtk::Box,
+    mark: Mark,
+    words: gtk::Label,
+}
+
+impl Says {
+    fn under(help: &gtk::Label) -> Says {
+        let mark = Mark::new(Status::NotRun);
+        mark.widget().set_valign(gtk::Align::Start);
+        mark.widget()
+            .update_state(&[gtk::accessible::State::Hidden(true)]);
+        let words = caption("", "help");
+        words.set_hexpand(true);
+        words.set_max_width_chars(1);
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        line.add_css_class("says");
+        line.append(mark.widget());
+        line.append(&words);
+        if let Some(text) = help.parent().and_downcast::<gtk::Box>() {
+            text.insert_child_after(&line, Some(help));
+        }
+        Says { line, mark, words }
+    }
+
+    fn told(&self) -> Option<String> {
+        let words = || format!("{}. {}", told(self.mark.status()), self.words.text());
+        self.line.get_visible().then(words)
+    }
+}
+
 struct State {
     control: Rc<dyn Control>,
     kind: Rc<dyn Any>,
@@ -106,6 +137,7 @@ struct State {
     whose: gtk::Label,
     beside: gtk::Label,
     help: gtk::Label,
+    says: OnceCell<Says>,
     mark: Mark,
     found: OnceCell<Mark>,
     status: Cell<Option<Status>>,
@@ -182,6 +214,7 @@ impl Row {
             whose,
             beside,
             help,
+            says: OnceCell::new(),
             mark,
             found: OnceCell::new(),
             status: Cell::new(None),
@@ -247,6 +280,19 @@ impl Row {
         help.set_visible(!text.is_empty());
         self.describe();
         self
+    }
+
+    pub fn says(&self, line: Option<(Status, &str)>) {
+        let state = self.state();
+        if let Some((status, words)) = line {
+            let says = state.says.get_or_init(|| Says::under(&state.help));
+            says.mark.set(status);
+            put(&says.words, words);
+        }
+        if let Some(says) = state.says.get() {
+            says.line.set_visible(line.is_some());
+            self.describe();
+        }
     }
 
     pub fn tag(self, word: &str) -> Row {
@@ -417,6 +463,7 @@ impl Row {
         let help = state.help.text().to_string();
         let words = [press, tag, whose, beside, state.control.told(), help];
         said.extend(words.into_iter().filter(|text| !text.is_empty()));
+        said.extend(state.says.get().and_then(Says::told));
         self.update_property(&[gtk::accessible::Property::Description(&said.join(". "))]);
     }
 
