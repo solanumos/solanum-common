@@ -100,6 +100,21 @@ fn listed(answers: &[gtk::Button], buttons: &gtk::Box) -> gtk::Box {
     rows
 }
 
+fn around(window: &gtk::Window, first: &gtk::Button, back: &gtk::Button) {
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let (first, back) = (first.downgrade(), back.downgrade());
+    keys.connect_key_pressed(move |_, key, _, _| {
+        let ends = first.upgrade().zip(back.upgrade());
+        glib::Propagation::from(ends.is_some_and(|(first, back)| match key {
+            gdk::Key::Down | gdk::Key::KP_Down if back.is_focus() => first.grab_focus(),
+            gdk::Key::Up | gdk::Key::KP_Up if first.is_focus() => back.grab_focus(),
+            _ => false,
+        }))
+    });
+    window.add_controller(keys);
+}
+
 fn follow(parent: &gtk::Window, window: &gtk::Window) {
     let weak = window.downgrade();
     let id = parent.connect_unrealize(move |parent| {
@@ -189,6 +204,9 @@ fn ask(
     if answers.words.len() >= MANY || needed > wide - INSIDE {
         let rows = listed(&given, &buttons);
         column.insert_child_after(&rows, buttons.prev_sibling().as_ref());
+        if let Some(first) = given.first() {
+            around(&window, first, &back);
+        }
     }
     let typed = field.and_then(|field| field.dynamic_cast_ref::<gtk::Editable>());
     let typed = typed.map(EditableExt::text);
