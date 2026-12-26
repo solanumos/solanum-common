@@ -414,7 +414,7 @@ impl Inner {
         });
     }
 
-    fn place(&self, value: f64) {
+    fn place(self: &Rc<Self>, value: f64) {
         self.halt();
         self.view.set_kinetic_scrolling(false);
         self.view.set_kinetic_scrolling(true);
@@ -512,9 +512,10 @@ impl Inner {
         true
     }
 
-    fn halt(&self) {
+    fn halt(self: &Rc<Self>) {
         if let Some(gliding) = self.glides.take() {
             gliding.remove();
+            self.wait(STILL, Inner::still);
         }
     }
 
