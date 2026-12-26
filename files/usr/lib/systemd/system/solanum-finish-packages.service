@@ -1,0 +1,9 @@
+[Unit]
+Description=Finish a change of the packages that was cut short
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/lib/solanum/finish-packages needed
+ExecStart=-/usr/lib/solanum/finish-packages
+Nice=10
+OOMPolicy=continue

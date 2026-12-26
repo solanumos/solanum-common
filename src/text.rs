@@ -30,6 +30,11 @@ fn cells(letter: char) -> usize {
     }
 }
 
+pub fn begins(text: &str, word: &str) -> bool {
+    let inside = |at: usize| text[..at].ends_with(char::is_alphanumeric);
+    text.match_indices(word).any(|(at, _)| !inside(at))
+}
+
 pub(crate) fn pad(text: &str, room: usize) -> String {
     format!("{text}{}", " ".repeat(room.saturating_sub(wide(text))))
 }

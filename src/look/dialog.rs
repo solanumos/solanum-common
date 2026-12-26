@@ -19,6 +19,7 @@ type Done = Rc<RefCell<Option<Box<dyn FnOnce(Option<usize>)>>>>;
 
 struct Answers<'a> {
     words: &'a [&'a str],
+    leave: &'a str,
     main: bool,
     safe: bool,
 }
@@ -85,19 +86,34 @@ fn wide(parent: &gtk::Window) -> i32 {
     if room > 0 { usual.min(room) } else { usual }
 }
 
-fn listed(buttons: &gtk::Box) {
-    buttons.set_orientation(gtk::Orientation::Vertical);
-    buttons.set_halign(gtk::Align::Fill);
-    buttons.set_spacing(0);
-    buttons.add_css_class("answers");
-    let mut button = buttons.first_child();
-    while let Some(each) = button {
-        if let Some(word) = each.first_child().and_downcast::<gtk::Label>() {
+fn listed(answers: &[gtk::Button], buttons: &gtk::Box) -> gtk::Box {
+    let rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    rows.add_css_class("answers");
+    for button in answers {
+        if let Some(word) = button.first_child().and_downcast::<gtk::Label>() {
             word.set_xalign(0.0);
             word.set_wrap(true);
+            word.set_max_width_chars(1);
         }
-        button = each.next_sibling();
+        buttons.remove(button);
+        rows.append(button);
     }
+    rows
+}
+
+fn around(window: &gtk::Window, first: &gtk::Button, back: &gtk::Button) {
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let (first, back) = (first.downgrade(), back.downgrade());
+    keys.connect_key_pressed(move |_, key, _, _| {
+        let ends = first.upgrade().zip(back.upgrade());
+        glib::Propagation::from(ends.is_some_and(|(first, back)| match key {
+            gdk::Key::Down | gdk::Key::KP_Down if back.is_focus() => first.grab_focus(),
+            gdk::Key::Up | gdk::Key::KP_Up if first.is_focus() => back.grab_focus(),
+            _ => false,
+        }))
+    });
+    window.add_controller(keys);
 }
 
 fn follow(parent: &gtk::Window, window: &gtk::Window) {
@@ -166,29 +182,35 @@ fn ask(
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 16);
     buttons.add_css_class("buttons");
     buttons.set_halign(gtk::Align::End);
-    let back = t("Go back", &[]);
-    for (at, word) in std::iter::once(back.as_str())
-        .chain(answers.words.iter().copied())
-        .enumerate()
-    {
+    let made = |word: &str, at: Option<usize>| {
         let button = gtk::Button::with_label(word);
-        if answers.main && at == answers.words.len() {
-            button.add_css_class("main");
-        }
         let (done, window) = (done.clone(), window.downgrade());
-        button.connect_clicked(move |_| {
-            window.with(|window| answer(&done, &window, at.checked_sub(1)))
-        });
+        button.connect_clicked(move |_| window.with(|window| answer(&done, &window, at)));
         buttons.append(&button);
+        button
+    };
+    let back = match answers.leave {
+        "" => made(&t("Go back", &[]), None),
+        leave => made(leave, None),
+    };
+    let words = answers.words.iter().enumerate();
+    let given: Vec<gtk::Button> = words.map(|(at, word)| made(word, Some(at))).collect();
+    let last = given.last().unwrap_or(&back);
+    if answers.main {
+        last.add_css_class("main");
     }
     column.append(&buttons);
     window.set_child(Some(&column));
     let needed = buttons.measure(gtk::Orientation::Horizontal, -1).1;
     if answers.words.len() >= MANY || needed > wide - INSIDE {
-        listed(&buttons);
+        let rows = listed(&given, &buttons);
+        column.insert_child_after(&rows, buttons.prev_sibling().as_ref());
+        if let Some(first) = given.first() {
+            around(&window, first, &back);
+        }
     }
-    let given = field.and_then(|field| field.dynamic_cast_ref::<gtk::Editable>());
-    let given = given.map(EditableExt::text);
+    let typed = field.and_then(|field| field.dynamic_cast_ref::<gtk::Editable>());
+    let typed = typed.map(EditableExt::text);
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let (answered, weak) = (done.clone(), window.downgrade());
@@ -200,7 +222,7 @@ fn ask(
             let at = match (key, field) {
                 (gdk::Key::Escape, _) => None,
                 (key, Some(field)) if enters(key) => {
-                    if early && Some(gtk::Editable::text(field)) == given {
+                    if early && Some(gtk::Editable::text(field)) == typed {
                         return true;
                     }
                     Some(0)
@@ -224,13 +246,10 @@ fn ask(
         glib::Propagation::Proceed
     });
     window.present();
-    let goal = match answers.safe {
-        true => buttons.first_child(),
-        false => buttons.last_child(),
-    };
     match field {
         Some(field) => field.grab_focus(),
-        None => goal.is_some_and(|button| button.grab_focus()),
+        None if answers.safe => back.grab_focus(),
+        None => last.grab_focus(),
     };
 }
 
@@ -240,8 +259,19 @@ pub fn choose(
     answers: &[&str],
     answered: impl FnOnce(Option<usize>) + 'static,
 ) {
+    choose_or(parent, text, answers, "", answered);
+}
+
+pub fn choose_or(
+    parent: &impl IsA<gtk::Window>,
+    text: &str,
+    answers: &[&str],
+    leave: &str,
+    answered: impl FnOnce(Option<usize>) + 'static,
+) {
     let answers = Answers {
         words: answers,
+        leave,
         main: false,
         safe: true,
     };
@@ -256,6 +286,7 @@ pub fn confirm(
 ) {
     let answers = Answers {
         words: &[answer],
+        leave: "",
         main: true,
         safe: false,
     };
@@ -278,12 +309,23 @@ pub fn input_as(
     answer: &str,
     answered: impl FnOnce(Option<String>) + 'static,
 ) {
+    input_or(parent, text, value, [answer, ""], answered);
+}
+
+pub fn input_or(
+    parent: &impl IsA<gtk::Window>,
+    text: &str,
+    value: &str,
+    [answer, leave]: [&str; 2],
+    answered: impl FnOnce(Option<String>) + 'static,
+) {
     let entry = gtk::Entry::builder().text(value).build();
     entry.update_property(&[gtk::accessible::Property::Label(text)]);
     let field = entry.clone();
     let done = move |at: Option<usize>| answered(at.map(|_| field.text().to_string()));
     let answers = Answers {
         words: &[answer],
+        leave,
         main: true,
         safe: true,
     };
@@ -309,6 +351,7 @@ pub fn password_as(
     let done = move |at: Option<usize>| answered(at.map(|_| typed.text()));
     let answers = Answers {
         words: &[answer],
+        leave: "",
         main: true,
         safe: true,
     };

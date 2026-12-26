@@ -6,11 +6,14 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 
+use super::Leap;
+
 const STILL: Duration = Duration::from_millis(150);
 const RESTING: Duration = Duration::from_millis(850);
 const SEEN: Duration = Duration::from_millis(600);
 const GLIDE: f64 = 200_000.0;
 const TURN: f64 = 96.0;
+const FINGER: f64 = 2.5;
 const HAIR: f64 = 0.5;
 const LAID: u32 = 2;
 
@@ -59,6 +62,7 @@ struct Inner {
     placing: Cell<bool>,
     mending: Cell<bool>,
     turned: Cell<f64>,
+    foot: Cell<f64>,
 }
 
 impl Slide {
@@ -103,6 +107,7 @@ impl Slide {
             placing: Cell::new(false),
             mending: Cell::new(false),
             turned: Cell::new(0.0),
+            foot: Cell::new(0.0),
         }));
         slide.listen();
         slide
@@ -124,6 +129,10 @@ impl Slide {
         self.0.stops.replace(Some(Rc::new(found)));
     }
 
+    pub(super) fn foot(&self, high: i32) {
+        self.0.foot.set(high.into());
+    }
+
     pub(super) fn keep(&self) {
         self.0.keeps.set(true);
     }
@@ -134,6 +143,30 @@ impl Slide {
         let top = f64::from(bounds.y() - whole.y());
         let height = f64::from(bounds.height());
         (height > 0.0).then_some((top, top + height))
+    }
+
+    pub(super) fn beyond<W: IsA<gtk::Widget>>(
+        &self,
+        own: &W,
+        mut all: Vec<W>,
+        leap: Leap,
+    ) -> Option<W> {
+        if leap.way < 0 {
+            all.reverse();
+        }
+        let at = all.iter().position(|each| each == own)?;
+        let ahead = &all[at + 1..];
+        if leap.whole {
+            return ahead.last().cloned();
+        }
+        let (from, _) = self.span(own)?;
+        let page = self.0.page();
+        let near = |each: &&W| {
+            let top = self.span(*each).map(|(top, _)| top);
+            top.is_some_and(|top| (top - from).abs() <= page)
+        };
+        let furthest = ahead.iter().take_while(near).last();
+        furthest.or(ahead.first()).cloned()
     }
 
     pub fn to(&self, value: f64) {
@@ -181,27 +214,7 @@ impl Slide {
         along.connect_value_changed(move |_| with(&weak, Inner::stirred));
         let weak = Rc::downgrade(&self.0);
         along.connect_changed(move |_| with(&weak, Inner::changed));
-        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
-        wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = Rc::downgrade(&self.0);
-        wheel.connect_scroll(move |wheel, _, by| {
-            let inner = weak.upgrade().filter(|inner| inner.over(wheel));
-            let Some(inner) = inner else {
-                return glib::Propagation::Proceed;
-            };
-            inner.halt();
-            let clicked = wheel.unit() == gdk::ScrollUnit::Wheel;
-            inner.fingers.set(!clicked);
-            glib::Propagation::from(clicked && inner.turn(by))
-        });
-        let weak = Rc::downgrade(&self.0);
-        wheel.connect_scroll_end(move |_| {
-            with(&weak, |inner| {
-                inner.fingers.set(false);
-                inner.wait(STILL, Inner::still);
-            });
-        });
-        self.0.view.add_controller(wheel);
+        self.wheel(&self.0.view, false);
         let press = gtk::GestureClick::builder()
             .button(0)
             .propagation_phase(gtk::PropagationPhase::Capture)
@@ -214,6 +227,37 @@ impl Slide {
             });
         });
         self.0.view.add_controller(press);
+    }
+
+    pub(super) fn wheel(&self, over: &impl IsA<gtk::Widget>, beside: bool) {
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&self.0);
+        wheel.connect_scroll(move |wheel, _, by| {
+            let inner = weak.upgrade().filter(|inner| inner.over(wheel));
+            let Some(inner) = inner else {
+                return glib::Propagation::Proceed;
+            };
+            inner.halt();
+            let clicked = wheel.unit() == gdk::ScrollUnit::Wheel;
+            inner.fingers.set(!clicked);
+            if clicked {
+                return glib::Propagation::from(inner.turn(by));
+            }
+            if beside {
+                let along = inner.along();
+                along.set_value(along.value() + by * FINGER);
+            }
+            glib::Propagation::from(beside)
+        });
+        let weak = Rc::downgrade(&self.0);
+        wheel.connect_scroll_end(move |_| {
+            with(&weak, |inner| {
+                inner.fingers.set(false);
+                inner.wait(STILL, Inner::still);
+            });
+        });
+        over.add_controller(wheel);
     }
 }
 
@@ -237,6 +281,13 @@ impl Inner {
     fn touched(&self) -> bool {
         let flags = self.root.state_flags();
         flags.contains(gtk::StateFlags::ACTIVE)
+    }
+
+    fn page(&self) -> f64 {
+        match self.foot.get() {
+            foot if foot > 0.0 => f64::from(self.root.height()) - foot,
+            _ => self.along().page_size(),
+        }
     }
 
     fn most(&self) -> f64 {
@@ -326,7 +377,7 @@ impl Inner {
         }
         let still = self.waits.borrow().is_none() && self.glides.borrow().is_none();
         let goal = match (self.rest.get(), stops.held) {
-            (Rest::Top, Some(held)) if held.1 > self.along().page_size() + HAIR => {
+            (Rest::Top, Some(held)) if held.1 > self.page() + HAIR => {
                 let after = stops.at.iter().find(|stop| **stop > held.1 + HAIR);
                 let around = (held.0, after.copied().unwrap_or(f64::MAX));
                 Some(self.sight(0.0, around, held))
@@ -363,7 +414,7 @@ impl Inner {
         });
     }
 
-    fn place(&self, value: f64) {
+    fn place(self: &Rc<Self>, value: f64) {
         self.halt();
         self.view.set_kinetic_scrolling(false);
         self.view.set_kinetic_scrolling(true);
@@ -373,7 +424,7 @@ impl Inner {
     }
 
     fn middle(self: &Rc<Self>, own: Span) -> f64 {
-        let goal = (own.0 + own.1 - self.along().page_size()) / 2.0;
+        let goal = (own.0 + own.1 - self.page()) / 2.0;
         let nearest = self.stops().at.into_iter().min_by(|one, other| {
             let away = |stop: &f64| (stop - goal).abs();
             away(one).total_cmp(&away(other))
@@ -410,12 +461,11 @@ impl Inner {
     }
 
     fn sight(self: &Rc<Self>, from: f64, around: Span, own: Span) -> f64 {
-        let along = self.along();
-        let page = along.page_size();
+        let page = self.page();
         if page < HAIR {
             return from;
         }
-        let around = (around.0, around.1.min(along.upper()));
+        let around = (around.0, around.1.min(self.along().upper()));
         let fits = around.1 - around.0 <= page;
         let (low, high) = if fits { around } else { own };
         let stops = self.stops().at;
@@ -462,9 +512,10 @@ impl Inner {
         true
     }
 
-    fn halt(&self) {
+    fn halt(self: &Rc<Self>) {
         if let Some(gliding) = self.glides.take() {
             gliding.remove();
+            self.wait(STILL, Inner::still);
         }
     }
 

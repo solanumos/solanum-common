@@ -63,6 +63,13 @@ impl Slider {
         self.settle.replace(Some(id));
     }
 
+    fn hidden(&self, row: &Row) {
+        if let Some(waiting) = self.settle.take() {
+            waiting.remove();
+            self.settled(row);
+        }
+    }
+
     fn settled(&self, row: &Row) {
         self.settle.take();
         let snapped = self.snapped();
@@ -113,13 +120,16 @@ impl Control for Slider {
         BESIDE
     }
 
+    fn folds(&self) -> bool {
+        true
+    }
+
     fn slim(&self, row: &Row, text: &gtk::Widget) {
         let name = &row.state().name;
         name.set_max_width_chars(1);
         name.set_wrap(false);
         name.set_ellipsize(gtk::pango::EllipsizeMode::End);
         text.set_hexpand(false);
-        self.scale.set_hexpand(true);
         self.least.set(0);
         self.read();
     }
@@ -132,6 +142,7 @@ impl Row {
         let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, min, max, step);
         scale.set_value(value);
         scale.set_draw_value(false);
+        scale.set_hexpand(true);
         scale.set_focusable(false);
         let reading = caption("", "reading");
         reading.set_wrap(false);
@@ -152,6 +163,7 @@ impl Row {
         scale.connect_value_changed(move |_| {
             weak.with(|row| row.with(|slider: &Slider| slider.slid(&row)));
         });
+        row.connect_unmap(|row| row.with(|slider: &Slider| slider.hidden(row)));
         row
     }
 }

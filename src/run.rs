@@ -9,11 +9,14 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::log;
+
 const GRACE: Duration = Duration::from_secs(3);
 const DRAIN: Duration = Duration::from_secs(1);
 const LATE: Duration = Duration::from_secs(1);
 const TICK: Duration = Duration::from_millis(50);
 const MOST: usize = 1 << 20;
+const STARTING: Duration = Duration::from_secs(5);
 const CHUNK: usize = 1 << 16;
 
 #[derive(Clone, Debug)]
@@ -486,6 +489,15 @@ pub fn detach<S: AsRef<OsStr>>(program: &str, args: &[S]) -> io::Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let child = command.spawn()?;
-    reap(child)
+    let mut child = command.spawn()?;
+    let (name, started) = (program.to_string(), Instant::now());
+    thread::Builder::new()
+        .name(String::from("reaper"))
+        .spawn(move || match child.wait() {
+            Ok(status) if !status.success() && started.elapsed() < STARTING => {
+                log::warn(format_args!("{name} ended as it started: {status}"));
+            }
+            _ => {}
+        })?;
+    Ok(())
 }

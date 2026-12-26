@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use crate::{fs, log, paths};
 
 const MOST: u64 = 1 << 20;
+const MARK: char = '\u{feff}';
 
 pub(crate) fn plain_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\0'])
@@ -59,6 +60,7 @@ fn read_settings(path: &Path, settings: &mut Vec<Setting>) {
             return;
         }
     };
+    let text = text.trim_start_matches(MARK);
     for (index, line) in text.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {

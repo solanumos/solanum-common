@@ -184,7 +184,7 @@ entry > letters {
 }
 
 entry > image {
-  -gtk-icon-size: 16px;
+  -gtk-icon-size: 12pt;
   color: {{ fg-2 }};
 }
 
@@ -238,8 +238,8 @@ spinbutton > button:disabled {
 }
 
 switch {
-  min-width: 40px;
-  min-height: 20px;
+  min-width: 30pt;
+  min-height: 15pt;
   box-shadow: inset 0 0 0 1px var(--soft);
 }
 
@@ -248,9 +248,9 @@ switch > image {
 }
 
 switch > slider {
-  margin: 4px;
-  min-width: 12px;
-  min-height: 12px;
+  margin: 3pt;
+  min-width: 9pt;
+  min-height: 9pt;
   background-color: var(--soft);
 }
 
@@ -291,13 +291,13 @@ checkbutton {
 
 checkbutton > check,
 checkbutton > radio {
-  min-width: 10px;
-  min-height: 10px;
-  padding: 2px;
+  min-width: 7.5pt;
+  min-height: 7.5pt;
+  padding: 1.5pt;
   border: 1px solid var(--soft);
   background-clip: content-box;
   -gtk-icon-source: none;
-  -gtk-icon-size: 10px;
+  -gtk-icon-size: 7.5pt;
 }
 
 checkbutton > check:checked,
@@ -326,8 +326,8 @@ scale {
 }
 
 scale > trough {
-  min-height: 4px;
-  margin: 8px 0;
+  min-height: 3pt;
+  margin: 6pt 0;
 }
 
 scale > trough,
@@ -343,9 +343,9 @@ levelbar > trough > block.filled {
 }
 
 scale > trough > slider {
-  min-width: 12px;
-  min-height: 12px;
-  margin: -4px 0;
+  min-width: 9pt;
+  min-height: 9pt;
+  margin: -3pt 0;
   background-color: var(--ink);
 }
 
@@ -476,9 +476,9 @@ list.rows > row button:disabled {
 dropdown arrow,
 menubutton.add arrow {
   -gtk-icon-source: -gtk-icontheme("pan-down-symbolic");
-  -gtk-icon-size: 12px;
-  min-width: 12px;
-  min-height: 12px;
+  -gtk-icon-size: 9pt;
+  min-width: 9pt;
+  min-height: 9pt;
   margin-left: 8px;
 }
 
@@ -514,7 +514,7 @@ popover modelbutton:disabled {
 }
 
 popover listview image {
-  -gtk-icon-size: 12px;
+  -gtk-icon-size: 9pt;
   margin-left: 8px;
 }
 
@@ -634,7 +634,7 @@ window.dialog box.buttons {
 }
 
 window.dialog box.answers {
-  margin: 16px -16px -8px;
+  margin: 16px -16px 0;
 }
 
 box.answers > button {
@@ -643,26 +643,63 @@ box.answers > button {
   padding: 0 16px;
   border: none;
   background-color: transparent;
-  color: {{ fg }};
+  background-image: -gtk-icontheme("pan-end-symbolic");
+  background-position: calc(100% - 12px) center;
+  background-repeat: no-repeat;
+  background-size: 16px 16px;
+  color: {{ fg-2 }};
   box-shadow: none;
   transform: none;
 }
 
+box.answers > button:dir(rtl) {
+  background-image: -gtk-icontheme("pan-start-symbolic");
+  background-position: 12px center;
+}
+
 box.answers > button > label {
+  padding: 8px 24px 8px 0;
   font-family: "{{ body }}", sans-serif;
   font-size: {{ body-size_pt }}pt;
   text-transform: none;
   letter-spacing: 0;
+  color: {{ fg }};
+  box-shadow: inset 0 1px 0 0 {{ line }};
+}
+
+box.answers > button > label:dir(rtl) {
+  padding: 8px 0 8px 24px;
+}
+
+box.answers > button:last-child > label {
+  box-shadow: inset 0 1px 0 0 {{ line }}, inset 0 -1px 0 0 {{ line }};
 }
 
 box.answers > button:hover {
   background-color: {{ dim }};
+  color: {{ fg }};
 }
 
 window.dialog box.answers > button:focus {
   background-color: {{ accent }};
   color: {{ bg }};
   outline: none;
+}
+
+box.answers > button:focus > label {
+  color: {{ bg }};
+}
+
+box.answers > button:focus > label,
+box.answers > button:hover > label,
+box.answers > button:focus + button > label,
+box.answers > button:hover + button > label {
+  box-shadow: none;
+}
+
+box.answers > button:focus + button:last-child:not(:hover) > label,
+box.answers > button:hover + button:last-child:not(:focus) > label {
+  box-shadow: inset 0 -1px 0 0 {{ line }};
 }
 
 list.rows > row {
@@ -824,12 +861,25 @@ list.pages > row:focus-visible:not(:selected) {
   outline-offset: -2px;
 }
 
+box.below > box {
+  background-color: {{ raise }};
+}
+
+box.below > box.strip {
+  padding: 8px 16px;
+  box-shadow: inset 0 1px 0 0 {{ line }};
+}
+
+box.below:hover label.heading {
+  color: {{ fg }};
+}
+
 button.current {
   margin: 0 16px 16px;
 }
 
 button.name image {
-  -gtk-icon-size: 12px;
+  -gtk-icon-size: 9pt;
 }
 
 list.pages > label.heading {
@@ -986,6 +1036,11 @@ box.found {
   margin-top: 1px;
 }
 
+box.mark > .sign {
+  min-width: 8.25pt;
+  min-height: 8.25pt;
+}
+
 box.mark > label.word {
   min-width: 42pt;
 }
@@ -993,6 +1048,14 @@ box.mark > label.word {
 box.notice > box.mark > label.word,
 list.rows > row box.mark > label.word {
   min-width: 0;
+}
+
+box.says > box.mark {
+  min-height: 15pt;
+}
+
+list.rows > row:disabled box.says > box.mark {
+  color: {{ fg }};
 }
 
 box.mark.chip {

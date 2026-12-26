@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+if [ "$1" = purge ]; then
+  rm -f "$DPKG_ROOT/var/lib/solanum/finish-packages" "$DPKG_ROOT/var/lib/solanum/finish-packages.begun"
+fi

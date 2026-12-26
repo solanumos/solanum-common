@@ -119,11 +119,16 @@ fn tag(status: Status, across: usize) -> String {
     }
 }
 
-fn put_marked(indent: usize, status: Status, across: usize, text: &str) {
-    let ink = match status {
+type Ink = fn(&str) -> String;
+
+fn ink(status: Status) -> Ink {
+    match status {
         Status::NotRun => quiet,
         _ => plain,
-    };
+    }
+}
+
+fn put_marked(indent: usize, status: Status, across: usize, text: &str, ink: Ink) {
     let start = " ".repeat(indent);
     for (at, line) in flowed(text, indent + across).into_iter().enumerate() {
         let mark = match at {
@@ -135,7 +140,7 @@ fn put_marked(indent: usize, status: Status, across: usize, text: &str) {
 }
 
 pub fn marked(status: Status, text: &str) {
-    put_marked(0, status, alone(status), text);
+    put_marked(0, status, alone(status), text, ink(status));
 }
 
 pub fn listed(status: Status, text: &str) {
@@ -143,7 +148,11 @@ pub fn listed(status: Status, text: &str) {
         true => MARKS,
         false => alone(status),
     };
-    put_marked(indent(), status, across, text);
+    put_marked(indent(), status, across, text, ink(status));
+}
+
+pub fn stressed(status: Status, text: &str) {
+    put_marked(indent(), status, under(), text, bold);
 }
 
 pub fn columns<Cell: AsRef<str>>(indent: usize, rows: &[Vec<Cell>]) {

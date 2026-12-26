@@ -14,7 +14,7 @@ mod slide;
 
 use std::sync::OnceLock;
 
-pub use dialog::{choose, confirm, input, input_as, password, password_as};
+pub use dialog::{choose, choose_or, confirm, input, input_as, input_or, password, password_as};
 pub use frame::{Frame, Heading, Page, SIDE, WeakPage};
 pub use gtk4 as gtk;
 pub use gtk4_layer_shell as layer_shell;
@@ -119,6 +119,24 @@ fn down(key: gdk::Key) -> Option<i32> {
         gdk::Key::Down | gdk::Key::KP_Down => Some(1),
         _ => None,
     }
+}
+
+#[derive(Clone, Copy)]
+struct Leap {
+    way: i32,
+    whole: bool,
+}
+
+fn leap(key: gdk::Key) -> Option<Leap> {
+    use gdk::Key;
+    let (way, whole) = match key {
+        Key::Page_Up | Key::KP_Page_Up => (-1, false),
+        Key::Page_Down | Key::KP_Page_Down => (1, false),
+        Key::Home | Key::KP_Home => (-1, true),
+        Key::End | Key::KP_End => (1, true),
+        _ => return None,
+    };
+    Some(Leap { way, whole })
 }
 
 fn enters(key: gdk::Key) -> bool {

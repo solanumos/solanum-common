@@ -9,6 +9,7 @@ use crate::{awk, paths};
 const DEPTH: usize = 10;
 const MOST: u64 = 16 << 20;
 const LOCKED: char = '\u{1c}';
+const LISTENS: &str = "NEW KEYS";
 const ORDER: [&str; 4] = ["Super", "Ctrl", "Alt", "Shift"];
 const BUTTONS: [(&str, &str); 7] = [
     ("button1", "Left button"),
@@ -18,6 +19,20 @@ const BUTTONS: [(&str, &str); 7] = [
     ("button5", "Wheel down"),
     ("button8", "Back button"),
     ("button9", "Forward button"),
+];
+const SPOKEN: [(&str, &str); 12] = [
+    ("Return", "Enter"),
+    ("Escape", "Esc"),
+    ("XF86AudioRaiseVolume", "Volume up"),
+    ("XF86AudioLowerVolume", "Volume down"),
+    ("XF86AudioMute", "Mute"),
+    ("XF86AudioMicMute", "Microphone mute"),
+    ("XF86AudioPlay", "Play"),
+    ("XF86AudioNext", "Next"),
+    ("XF86AudioPrev", "Previous"),
+    ("XF86MonBrightnessUp", "Brightness up"),
+    ("XF86MonBrightnessDown", "Brightness down"),
+    ("XF86PowerOff", "Power"),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +47,16 @@ impl fmt::Display for Binding {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(out, "{}\t{}\t{}", self.chord, self.name, self.command)
     }
+}
+
+pub fn spoken(chord: &str) -> String {
+    let (keys, when) = chord.split_at(chord.find(" (").unwrap_or(chord.len()));
+    let word = |key| {
+        let found = SPOKEN.iter().find(|(name, _)| *name == key);
+        found.map_or(key, |(_, word)| *word)
+    };
+    let keys: Vec<&str> = keys.split('+').map(word).collect();
+    keys.join("+") + when
 }
 
 fn path(bytes: &[u8]) -> &OsStr {
@@ -417,6 +442,7 @@ fn code(key: &Key) -> String {
 struct Keys {
     vars: HashMap<String, String>,
     name: String,
+    listens: bool,
     ids: Vec<String>,
     seen: HashSet<String>,
     names: HashMap<String, String>,
@@ -468,6 +494,14 @@ impl Keys {
             return;
         }
         let first = field(1).to_ascii_lowercase();
+        if first == "mode" {
+            self.listens = record.split('"').nth(1) == Some(LISTENS);
+        }
+        if self.listens {
+            self.listens = first != "}";
+            self.name.clear();
+            return;
+        }
         if first == "set" && field(2).starts_with('$') {
             let value = set_value(record).unwrap_or(record);
             self.vars.insert(field(2).to_string(), value.to_string());

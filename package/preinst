@@ -1,0 +1,27 @@
+#!/bin/sh
+set -e
+session='^0::/user\.slice/user-[1-9][0-9]*\.slice/user@'
+leave() {
+  top='' pid=$$
+  while grep -qs "$session" "/proc/$pid/cgroup" && [ "$(stat -c %u "/proc/$pid")" = 0 ]; do
+    top=$pid
+    pid="$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$pid/status")"
+  done
+  [ -n "$top" ] || return 0
+  pids="$(grep -s '^PPid:' /proc/[0-9]*/status | awk -F '[/:\t]+' -v top="$top" -v self=$$ '
+    { parent[$3] = $NF }
+    END {
+      for (pid in parent)
+        for (at = pid; at > 0; at = parent[at]) {
+          if (at == top) { print pid; break }
+          if (at == self && pid != self) break
+        }
+    }')"
+  set -- $pids
+  busctl --quiet --timeout=5 call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
+    StartTransientUnit 'ssa(sv)a(sa(sv))' "solanum-packages-$$.scope" fail 3 \
+    PIDs au $# "$@" CollectMode s inactive-or-failed OOMPolicy s continue 0
+}
+if [ "$1" = upgrade ] && [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
+  leave >/dev/null 2>&1 || leave >/dev/null 2>&1 || true
+fi

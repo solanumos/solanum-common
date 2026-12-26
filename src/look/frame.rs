@@ -2,6 +2,7 @@ mod heading;
 mod hints;
 mod keys;
 mod page;
+mod query;
 mod sight;
 
 use std::cell::{Cell, RefCell};
@@ -14,6 +15,7 @@ use gtk4 as gtk;
 pub use heading::Heading;
 pub(super) use heading::Place;
 pub use page::{Page, WeakPage};
+pub(super) use query::Query;
 
 use super::pane::Pane;
 use super::room::{column, middle};
@@ -63,7 +65,7 @@ struct Inner {
     empty: gtk::Label,
     hints: Hints,
     pages: RefCell<Vec<Page>>,
-    query: Rc<RefCell<Vec<String>>>,
+    query: Rc<RefCell<Query>>,
     group: RefCell<String>,
     current: RefCell<String>,
     picked: RefCell<Option<Heard>>,
@@ -459,18 +461,25 @@ impl Frame {
                 searched(&query);
             }
         }
-        let words: Vec<String> = query.split_whitespace().map(String::from).collect();
         let current = self.current();
         let pages = inner.pages.borrow().clone();
-        for page in &pages {
-            if page.due(&words, inner.plain || page.0.id == current) {
-                page.build();
+        for loose in [false, true] {
+            let asked = Query::new(&query, loose);
+            for page in &pages {
+                if page.due(&asked, inner.plain || page.0.id == current) {
+                    page.build();
+                }
+            }
+            let done = asked.is_empty() || pages.iter().any(|page| page.found(&asked));
+            inner.query.replace(asked);
+            if done {
+                break;
             }
         }
-        inner.query.replace(words);
         for page in &pages {
             page.0.list.invalidate_filter();
         }
+        self.order();
         let searching = !query.is_empty();
         if searching {
             self.root.add_css_class("searching");
@@ -499,6 +508,32 @@ impl Frame {
             .help
             .set_visible(!inner.plain && !inner.help.text().is_empty());
         self.retell();
+    }
+
+    fn ranked(&self) -> Vec<Page> {
+        let mut pages = self.inner.pages.borrow().clone();
+        let query = self.inner.query.borrow();
+        let sections = self.inner.sections.upcast_ref::<gtk::Widget>();
+        pages.sort_by_key(|page| {
+            let below = page.0.section.parent().as_ref() == Some(sections);
+            (below, !page.named(&query))
+        });
+        pages
+    }
+
+    fn order(&self) {
+        let sections = &self.inner.sections;
+        let mut before: gtk::Widget = self.inner.empty.clone().upcast();
+        for page in self.ranked() {
+            let section = page.0.section.clone().upcast::<gtk::Widget>();
+            if section.parent().as_ref() != Some(sections.upcast_ref()) {
+                continue;
+            }
+            if section.prev_sibling().as_ref() != Some(&before) {
+                sections.reorder_child_after(&section, Some(&before));
+            }
+            before = section;
+        }
     }
 
     fn refresh(&self) {

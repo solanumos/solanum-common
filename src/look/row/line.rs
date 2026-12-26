@@ -7,6 +7,8 @@ use crate::look::room::grown;
 
 const GAP: i32 = 16;
 const BEFORE: i32 = 24;
+const UNDER: i32 = 8;
+const WORDS: i32 = 220;
 
 mod imp {
     use std::cell::Cell;
@@ -14,12 +16,13 @@ mod imp {
     use gtk::subclass::prelude::*;
     use gtk::{gdk, glib};
 
-    use super::{Laid, gtk};
+    use super::{Laid, UNDER, gtk};
     use gtk::prelude::*;
 
     #[derive(Default)]
     pub struct Line {
         pub(super) most: Cell<i32>,
+        pub(super) folds: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -48,15 +51,20 @@ mod imp {
                 return (least, usual, -1, -1);
             }
             let width = if size < 0 { usual } else { size };
-            let high = laid.high(&laid.widths(width));
-            (high, high, -1, -1)
+            let (laid, under) = laid.folded(width, self.folds.get());
+            let own = laid.high(&laid.widths(width));
+            let under = under.map_or(0, |part| UNDER + part.high(part.usual));
+            (own + under, own + under, -1, -1)
         }
 
         fn allocate(&self, widget: &gtk::Widget, width: i32, height: i32, _: i32) {
             let laid = Laid::new(widget, self.most.get());
+            let (laid, under) = laid.folded(width, self.folds.get());
             let widths = laid.widths(width);
             let text = laid.text(&widths);
             let mirrored = widget.direction() == gtk::TextDirection::Rtl;
+            let low = under.as_ref().map_or(0, |part| part.high(part.usual));
+            let height = height - if low > 0 { low + UNDER } else { 0 };
             let mut x = 0;
             for (part, wide) in laid.parts.iter().zip(widths) {
                 x += part.gap;
@@ -69,6 +77,11 @@ mod imp {
                 let at = if mirrored { width - x - own } else { x };
                 let place = gdk::Rectangle::new(at, top, own, high);
                 part.widget.size_allocate(&place, -1);
+                if let Some(under) = under.as_ref().filter(|_| part.text) {
+                    let at = if mirrored { 0 } else { x };
+                    let place = gdk::Rectangle::new(at, height + UNDER, width - x, low);
+                    under.widget.size_allocate(&place, -1);
+                }
                 x += wide;
             }
         }
@@ -90,6 +103,7 @@ struct Part {
 
 struct Laid {
     parts: Vec<Part>,
+    words: i32,
 }
 
 impl Part {
@@ -126,7 +140,8 @@ impl Laid {
                 widget,
             });
         }
-        Laid { parts }
+        let words = grown(line, WORDS);
+        Laid { parts, words }
     }
 
     fn wide(&self) -> (i32, i32) {
@@ -152,6 +167,20 @@ impl Laid {
         widths
     }
 
+    fn folded(mut self, width: i32, folds: bool) -> (Laid, Option<Part>) {
+        let text = self.parts.iter().position(|part| part.text);
+        let Some(text) = text.filter(|_| folds) else {
+            return (self, None);
+        };
+        let wanted = self.words.min(self.parts[text].usual);
+        if self.widths(width)[text] >= wanted {
+            return (self, None);
+        }
+        let last = self.parts.last().is_some_and(|part| !part.text);
+        let under = if last { self.parts.pop() } else { None };
+        (self, under)
+    }
+
     fn high(&self, widths: &[i32]) -> i32 {
         let parts = self.parts.iter().zip(widths);
         parts
@@ -168,9 +197,10 @@ impl Laid {
 }
 
 impl Line {
-    pub(super) fn new(most: i32) -> Line {
+    pub(super) fn new(most: i32, folds: bool) -> Line {
         let line: Line = glib::Object::new();
         line.imp().most.set(most);
+        line.imp().folds.set(folds);
         line
     }
 }

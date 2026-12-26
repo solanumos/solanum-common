@@ -27,7 +27,7 @@ impl Control for Toggle {
     }
 
     fn hints(&self, _: bool) -> Vec<Hint> {
-        said(&[("Space", "flip")])
+        said(&[("Space", "on or off")])
     }
 
     fn activate(&self, _: &Row) {

@@ -14,6 +14,7 @@ use crate::events::{self, Ending, Event, Hold, Kind, Lines};
 use crate::lock;
 use crate::privilege::{FAILED, REFUSED};
 use crate::run::{Limit, Output, Watcher};
+use crate::steady::Steady;
 use crate::words::t;
 
 pub const LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
@@ -24,6 +25,16 @@ const SIMULATING: u64 = 120;
 const ASKING: u64 = 20;
 const MOST: usize = 16 * 1024 * 1024;
 const LONGEST: u64 = 256 * 1024 * 1024;
+const FETCH: &str = "Failed to fetch ";
+const PARTLY: [&str; 2] = [
+    "W: Failed to fetch",
+    "W: Some index files failed to download",
+];
+const LEFT_OUT: &str = "needrestart is suspended";
+const IMAGES: [&str; 2] = [
+    "Processing triggers for dracut ",
+    "Processing triggers for initramfs-tools ",
+];
 const UPDATES: &str = "var/lib/dpkg/updates";
 const STATUS: &str = "var/lib/dpkg/status";
 const LOCKS: [&str; 4] = [
@@ -143,6 +154,20 @@ fn kernel() -> String {
 
 fn listed(names: &[String]) -> String {
     names.join(", ")
+}
+
+fn unfetched(line: &str) -> Option<String> {
+    let (from, reason) = line
+        .strip_prefix("E: ")?
+        .strip_prefix(FETCH)?
+        .split_once("  ")?;
+    let file = from.rsplit('/').next().unwrap_or(from);
+    Some(t("%s couldn't be downloaded: %s", &[&file, &reason.trim()]))
+}
+
+fn partly(ending: &Ending) -> bool {
+    let mut lines = ending.errors.lines();
+    lines.any(|line| PARTLY.iter().any(|start| line.starts_with(start)))
 }
 
 fn ending(code: i32) -> Ending {
@@ -527,6 +552,7 @@ impl Run {
             return Err(ending(REFUSED));
         }
         self.free(each, &stopped)?;
+        let _steady = self.changes().then(|| Steady::new(&self.starting()));
         if self.changes() && self.interrupted() {
             self.finish(each);
         }
@@ -570,6 +596,12 @@ impl Run {
         let ending = self.apt(each, &stopped);
         if !ending.ok() {
             return Err(ending);
+        }
+        if self.action == Action::Update && partly(&ending) {
+            let partly =
+                "Some lists of packages can't be fetched, so this uses the ones from before";
+            each(Event::new(Kind::Warn, &t(partly, &[])));
+            return Ok(());
         }
         each(Event::progress(&self.finished(), 100, 100));
         each(Event::new(Kind::Ok, &self.finished()));
@@ -620,7 +652,7 @@ impl Run {
             .map(|arg| arg.to_string())
             .collect();
         let (ending, _) = self.follow("dpkg", &args, FINISHING, None, each, &|| false);
-        if ending.ok() {
+        if ending.ok() && !self.interrupted() {
             each(Event::new(
                 Kind::Ok,
                 &t("Finished what dpkg left undone", &[]),
@@ -657,6 +689,11 @@ impl Run {
         }
         if ending.stopped && !changed {
             each(Event::new(Kind::Skip, &t("Stopped, nothing changed", &[])));
+            return ending;
+        }
+        let missing = ending.errors.lines().find_map(unfetched);
+        if let Some(why) = missing.filter(|_| self.changes()) {
+            each(Event::new(Kind::Fail, &why));
             return ending;
         }
         let why = ending
@@ -786,12 +823,15 @@ impl Watcher for Heard<'_> {
 impl Heard<'_> {
     fn line(&mut self, pipe: usize, line: &str) {
         let line = line.trim_end();
-        if line.is_empty() {
+        if line.is_empty() || line.ends_with(LEFT_OUT) {
             return;
         }
         if pipe < 2 {
             if line.starts_with("E:") || line.starts_with("W:") {
                 self.errors.push(line.to_string());
+            }
+            if IMAGES.iter().any(|start| line.starts_with(start)) {
+                self.progress.image(self.each);
             }
             (self.each)(Event::new(Kind::Log, line));
             return;
@@ -879,6 +919,11 @@ impl Progress {
             )),
             _ => {}
         }
+    }
+
+    fn image(&mut self, each: &mut dyn FnMut(Event)) {
+        let step = self.step.unwrap_or(Step::SettingUp);
+        self.moved(step, self.done, &t("Building the boot image", &[]), each);
     }
 
     fn moved(&mut self, next: Step, percent: u64, text: &str, each: &mut dyn FnMut(Event)) {

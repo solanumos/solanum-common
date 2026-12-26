@@ -1,0 +1,118 @@
+#!/bin/sh
+tried=/var/lib/solanum/finish-packages
+begun=$tried.begun
+waits=/run/solanum/finish-packages
+lock=/run/solanum/changing
+power=/sys/class/power_supply
+dpkg=/var/lib/dpkg
+
+changing() {
+  node="$(stat -c %i "$dpkg/lock-frontend" 2>/dev/null)" || return 1
+  for pid in $(awk -v node="$node" '$2 == "POSIX" && $4 == "WRITE" { last = split($6, place, ":"); if (place[last] == node) print $5 }' /proc/locks); do
+    [ "$(stat -c %u "/proc/$pid" 2>/dev/null)" != 0 ] || return 0
+  done
+  return 1
+}
+
+went_back() {
+  [ -e /run/solanum/restore-point ] || findmnt -no FSROOT / 2>/dev/null | grep -q '^/@-'
+}
+
+nearly_empty() {
+  used=''
+  for battery in "$power"/*; do
+    [ "$(cat "$battery/type" 2>/dev/null)" = Battery ] || continue
+    [ "$(cat "$battery/scope" 2>/dev/null)" != Device ] || continue
+    [ "$(cat "$battery/capacity" 2>/dev/null || echo 100)" -lt 25 ] || return 1
+    [ "$(cat "$battery/status" 2>/dev/null)" != Discharging ] || used=yes
+  done
+  [ -n "$used" ]
+}
+
+journal() {
+  ls "$dpkg/updates" 2>/dev/null | grep -xE '[0-9]+'
+}
+
+undone() {
+  journal
+  dpkg-query -W -f '${db:Status-Eflag} ${db:Status-Status} ${db:Status-Want} ${binary:Package} ${Version}\n' 2>/dev/null |
+    grep -E '^reinstreq |^[a-z]+ (unpacked|half-installed|half-configured|triggers-awaited|triggers-pending) '
+}
+
+state() {
+  undone | cksum
+}
+
+lists() {
+  folder=/var/lib/apt/lists
+  eval "$(apt-config shell folder Dir::State::lists/d 2>/dev/null)"
+  stat -c %Y "$folder" 2>/dev/null
+}
+
+needed() {
+  [ -n "$(undone)" ] || return 1
+  now="$(state)"
+  said="$(find "$tried" -mtime -7 -exec cat {} + 2>/dev/null)"
+  [ "$said" != "$now" ] && [ "$said" != "$now $(lists)" ] && [ "$(grep -xF "$now" "$begun" 2>/dev/null | wc -l)" -lt 2 ] &&
+    ! changing && ! went_back && ! nearly_empty
+}
+
+within() {
+  timeout -k 1m 30m "$@" 9>&-
+  code=$?
+  case $code in 124 | 137) hung=yes ;; esac
+  return $code
+}
+
+mend() {
+  within apt-get -y -o Dpkg::Use-Pty=0 -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef \
+    -o Dpkg::Options::=--force-confold --no-remove --fix-broken install "$@"
+}
+
+unpack_again() {
+  names="$(dpkg-query -W -f '${db:Status-Eflag} ${db:Status-Want} ${db:Status-Status} ${binary:Package}=${Version}\n' 2>/dev/null |
+    sed -nE 's/^(reinstreq (install|hold) [a-z-]+|ok (install|hold) half-installed) //p')"
+  [ -n "$names" ] || return 0
+  mend "$@" --reinstall $(echo "$names" | sed 's/=.*//') && return
+  [ -z "$hung" ] && mend "$@" --reinstall $names
+}
+
+remove() {
+  names="$(dpkg-query -W -f '${db:Status-Want} ${db:Status-Status} ${binary:Package}\n' 2>/dev/null |
+    sed -nE 's/^(deinstall|purge) (unpacked|half-installed|half-configured) //p')"
+  [ -z "$names" ] || within dpkg --force-remove-reinstreq --remove $names
+}
+
+if [ "$1" = needed ]; then
+  needed
+  exit
+fi
+mkdir -p "${lock%/*}" "${tried%/*}"
+exec 9<>"$lock"
+chmod 600 "$lock"
+flock --fcntl --nonblock 9 || exit 0
+needed || exit 0
+trap 'rm -f "$lock.by" "$begun"' EXIT
+trap 'exit 1' HUP INT TERM
+printf 'solanum-finish-packages\n%s\n%s\n' "$$" "$(date +%s)" >"$lock.by"
+echo "$now" >>"$begun"
+sync "$begun"
+systemd-inhibit --what=sleep:shutdown:handle-lid-switch --who=SolanumOS --mode=block \
+  --why="An update that was cut short is being finished" tail --pid=$$ -f /dev/null 9>&- &
+export DEBIAN_FRONTEND=noninteractive
+first="$now" hung='' unfound=''
+[ "$(cat "$waits" 2>/dev/null)" = "$first" ] || within dpkg --force-confdef --force-confold --configure -a
+[ -n "$hung" ] || remove
+if [ -z "$hung" ] && [ -n "$(undone)" ]; then
+  if mend --download-only && unpack_again --download-only; then
+    mend
+    [ -n "$hung" ] || unpack_again
+  elif [ -n "$hung" ] || { mend --simulate && unpack_again --simulate; } >/dev/null 2>&1; then
+    [ -n "$(journal)" ] || state >"$waits"
+    exit 0
+  else
+    unfound=" $(lists)"
+  fi
+fi
+[ -z "$hung" ] || [ "$(state)" = "$first" ] || exit 0
+echo "$(state)$unfound" >"$tried"

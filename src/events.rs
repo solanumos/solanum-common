@@ -55,6 +55,7 @@ pub struct Event {
     pub kind: Kind,
     pub text: String,
     pub items: Vec<String>,
+    pub leave: String,
     pub done: u64,
     pub total: u64,
 }
@@ -191,6 +192,7 @@ impl Event {
             kind,
             text: text.to_string(),
             items: Vec::new(),
+            leave: String::new(),
             done: 0,
             total: 0,
         }
@@ -209,12 +211,20 @@ impl Event {
         self
     }
 
+    pub fn or(mut self, leave: &str) -> Event {
+        self.leave = leave.to_string();
+        self
+    }
+
     pub fn line(&self) -> String {
         let mut object = Map::new();
         object.insert("kind".to_string(), Value::from(self.kind.word()));
         object.insert("text".to_string(), Value::from(self.text.as_str()));
         if !self.items.is_empty() {
             object.insert("items".to_string(), Value::from(self.items.clone()));
+        }
+        if !self.leave.is_empty() {
+            object.insert("leave".to_string(), Value::from(self.leave.as_str()));
         }
         if self.kind == Kind::Progress {
             object.insert("done".to_string(), Value::from(self.done));
@@ -228,10 +238,11 @@ impl Event {
             return None;
         };
         let kind = Kind::named(object.get("kind")?.as_str()?)?;
-        let text = match object.get("text") {
-            None | Some(Value::Null) => "",
-            Some(text) => text.as_str()?,
+        let words = |key: &str| match object.get(key) {
+            None | Some(Value::Null) => Some(""),
+            Some(words) => words.as_str(),
         };
+        let (text, leave) = (words("text")?, words("leave")?);
         let items = match object.get("items") {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(items)) => items
@@ -252,6 +263,7 @@ impl Event {
             kind,
             text: clean(text).into_owned(),
             items,
+            leave: clean(leave).into_owned(),
             done: done.min(total),
             total,
         })
