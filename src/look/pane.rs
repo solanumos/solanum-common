@@ -205,7 +205,8 @@ impl Pane {
     pub(super) fn leap(&self, leap: Leap) -> bool {
         let all = (0..).map_while(|at| self.list.row_at_index(at));
         let all = all.filter(|row| row.is_child_visible() && row.is_focusable());
-        let own = self.list.selected_row();
+        let focus = || self.list.focus_child().and_downcast();
+        let own = self.list.selected_row().or_else(focus);
         let next = own.and_then(|own| self.slide.beyond(&own, all.collect(), leap));
         if let Some(next) = &next {
             self.stepping.set(true);
