@@ -5,7 +5,7 @@ use gtk4 as gtk;
 use super::{Frame, Page};
 use crate::look::held::typing;
 use crate::look::row::Row;
-use crate::look::{Weakly, down, enters, press};
+use crate::look::{Leap, Weakly, down, enters, leap, press};
 
 impl Frame {
     pub(super) fn keys(&self) {
@@ -74,6 +74,13 @@ impl Frame {
                 }
                 return true;
             }
+            if let Some(leap) = leap(key).filter(|_| self.inner.sheet.is_some()) {
+                self.leap(row, leap);
+                return true;
+            }
+        }
+        if let Some(leap) = leap(key).filter(|_| focus.is_ancestor(&self.inner.sidebar)) {
+            return self.inner.pane.leap(leap);
         }
         let typing = typing(Some(&focus));
         match key {
@@ -111,6 +118,15 @@ impl Frame {
             self.see(row);
         }
         moved
+    }
+
+    fn leap(&self, row: &Row, leap: Leap) {
+        let sheet = self.inner.sheet.as_ref();
+        let next = sheet.and_then(|sheet| sheet.beyond(row, self.rows(), leap));
+        self.stepped();
+        if !next.is_some_and(|next| next.grab_focus()) {
+            self.see(row);
+        }
     }
 
     fn slide(&self, direction: i32) {

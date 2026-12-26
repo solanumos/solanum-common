@@ -6,7 +6,7 @@ use gtk::prelude::*;
 use gtk4 as gtk;
 
 use super::slide::{Slide, Span, Stops, WeakSlide};
-use super::{Weakly, caption};
+use super::{Leap, Weakly, caption};
 use crate::words::t;
 
 const NEAR: f64 = 8.0;
@@ -200,6 +200,19 @@ impl Pane {
             }
             glib::ControlFlow::Break
         });
+    }
+
+    pub(super) fn leap(&self, leap: Leap) -> bool {
+        let all = (0..).map_while(|at| self.list.row_at_index(at));
+        let all = all.filter(|row| row.is_child_visible() && row.is_focusable());
+        let own = self.list.selected_row();
+        let next = own.and_then(|own| self.slide.beyond(&own, all.collect(), leap));
+        if let Some(next) = &next {
+            self.stepping.set(true);
+            self.list.select_row(Some(next));
+            next.grab_focus();
+        }
+        true
     }
 
     pub fn follow(&self) {

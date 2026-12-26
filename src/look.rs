@@ -121,6 +121,24 @@ fn down(key: gdk::Key) -> Option<i32> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Leap {
+    way: i32,
+    whole: bool,
+}
+
+fn leap(key: gdk::Key) -> Option<Leap> {
+    use gdk::Key;
+    let (way, whole) = match key {
+        Key::Page_Up | Key::KP_Page_Up => (-1, false),
+        Key::Page_Down | Key::KP_Page_Down => (1, false),
+        Key::Home | Key::KP_Home => (-1, true),
+        Key::End | Key::KP_End => (1, true),
+        _ => return None,
+    };
+    Some(Leap { way, whole })
+}
+
 fn enters(key: gdk::Key) -> bool {
     use gdk::Key;
     matches!(key, Key::Return | Key::KP_Enter | Key::ISO_Enter)

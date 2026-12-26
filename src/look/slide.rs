@@ -6,6 +6,8 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 
+use super::Leap;
+
 const STILL: Duration = Duration::from_millis(150);
 const RESTING: Duration = Duration::from_millis(850);
 const SEEN: Duration = Duration::from_millis(600);
@@ -141,6 +143,30 @@ impl Slide {
         let top = f64::from(bounds.y() - whole.y());
         let height = f64::from(bounds.height());
         (height > 0.0).then_some((top, top + height))
+    }
+
+    pub(super) fn beyond<W: IsA<gtk::Widget>>(
+        &self,
+        own: &W,
+        mut all: Vec<W>,
+        leap: Leap,
+    ) -> Option<W> {
+        if leap.way < 0 {
+            all.reverse();
+        }
+        let at = all.iter().position(|each| each == own)?;
+        let ahead = &all[at + 1..];
+        if leap.whole {
+            return ahead.last().cloned();
+        }
+        let (from, _) = self.span(own)?;
+        let page = self.0.page();
+        let near = |each: &&W| {
+            let top = self.span(*each).map(|(top, _)| top);
+            top.is_some_and(|top| (top - from).abs() <= page)
+        };
+        let furthest = ahead.iter().take_while(near).last();
+        furthest.or(ahead.first()).cloned()
     }
 
     pub fn to(&self, value: f64) {
