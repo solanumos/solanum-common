@@ -30,6 +30,7 @@ const PARTLY: [&str; 2] = [
     "W: Failed to fetch",
     "W: Some index files failed to download",
 ];
+const LEFT_OUT: &str = "needrestart is suspended";
 const IMAGES: [&str; 2] = [
     "Processing triggers for dracut ",
     "Processing triggers for initramfs-tools ",
@@ -822,7 +823,7 @@ impl Watcher for Heard<'_> {
 impl Heard<'_> {
     fn line(&mut self, pipe: usize, line: &str) {
         let line = line.trim_end();
-        if line.is_empty() {
+        if line.is_empty() || line.ends_with(LEFT_OUT) {
             return;
         }
         if pipe < 2 {
